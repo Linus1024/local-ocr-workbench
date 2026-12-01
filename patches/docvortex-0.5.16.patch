@@ -1,0 +1,269 @@
+diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_internal/pdf/formula.py
+--- a/docvortex/render/_internal/pdf/formula.py
++++ b/docvortex/render/_internal/pdf/formula.py
+@@ -3,6 +3,8 @@
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, replace
++import os
++from pathlib import Path as FilePath
+ import re
+ from threading import RLock
+ from typing import Any
+@@ -25,6 +27,7 @@
+ _SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+ _ZIAMATH_LOCK = RLock()
+ _SVG_PATH_COMMAND_RE = re.compile(r"[A-DF-Za-df-z]")
++_CJK_TEXT_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+ 
+ 
+ class PdfFormulaError(ValueError):
+@@ -278,20 +281,29 @@
+     try:
+         with _ZIAMATH_LOCK:
+             previous_svg2 = ziamath.config.svg2
++            previous_bold_font = ziamath.config.math.bold_font
+             ziamath.config.svg2 = False
++            has_cjk_text = bool(_CJK_TEXT_RE.search(latex))
++            cjk_font = _cjk_formula_font() if has_cjk_text else None
++            if cjk_font is not None:
++                ziamath.config.math.bold_font = str(cjk_font)
+             try:
+-                if inline:
++                if inline and not has_cjk_text:
++                    # 普通行内公式沿用 ZiaMath 的低开销路径。
+                     formula = ziamath.Latex(latex, inline=True, size=font_size, color=color, margin=0)
+                 else:
+-                    # 使用 ZiaMath 自身的转换保留 aligned、运算符等现有 LaTeX 预处理。
+-                    mathml = ElementTree.fromstring(tex2mml(latex, inline=False))
+-                    _normalize_display_mathml(mathml)
++                    mathml = ElementTree.fromstring(tex2mml(latex, inline=inline))
++                    if not inline:
++                        # 使用 ZiaMath 自身的转换保留 aligned、运算符等现有 LaTeX 预处理。
++                        _normalize_display_mathml(mathml)
++                    _use_cjk_fallback_for_text(mathml, enabled=cjk_font is not None)
+                     mathml.set("mathcolor", color)
+                     formula = ziamath.Math(mathml, size=font_size, margin=0)
+                 root = formula.svgxml()
+                 axis_height = font_size * formula.font.math.consts.axisHeight / formula.font.info.layout.unitsperem
+             finally:
+                 ziamath.config.svg2 = previous_svg2
++                ziamath.config.math.bold_font = previous_bold_font
+         return replace(
+             _svg_root_to_vector(root),
+             axis_height=axis_height,
+@@ -301,6 +313,36 @@
+         raise
+     except Exception as exc:
+         raise PdfFormulaError(f"LaTeX formula cannot be rendered: {_formula_preview(latex)!r}") from exc
++
++
++def _cjk_formula_font() -> FilePath | None:
++    """返回 Windows 自带的中文字体，供公式内嵌中文文本使用。"""
++    project_formula_font = (
++        FilePath(__file__).resolve().parents[7]
++        / "assets"
++        / "fonts"
++        / "NotoSansSC-Formula-Bold-static.ttf"
++    )
++    if project_formula_font.is_file():
++        return project_formula_font
++    font_root = FilePath(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
++    candidates = (
++        font_root / "STSONG.TTF",
++        font_root / "NotoSansSC-VF.ttf",
++        font_root / "simhei.ttf",
++        font_root / "Dengb.ttf",
++    )
++    return next((path for path in candidates if path.is_file()), None)
++
++
++def _use_cjk_fallback_for_text(mathml: ElementTree.Element, *, enabled: bool) -> None:
++    """让含中文的 mtext 使用 ziafont 的粗体备用字体，避免输出方框字形。"""
++    if not enabled:
++        return
++    for element in mathml.iter():
++        if not element.tag.endswith("mtext") or not element.text or not _CJK_TEXT_RE.search(element.text):
++            continue
++        element.set("mathvariant", "bold")
+ 
+ 
+ def _normalize_display_mathml(element: ElementTree.Element, displaystyle: bool = True) -> None:
+diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_internal/pdf/original.py
+--- a/docvortex/render/_internal/pdf/original.py
++++ b/docvortex/render/_internal/pdf/original.py
+@@ -3,8 +3,10 @@
+ from __future__ import annotations
+ 
+ from io import BytesIO
++import re
+ from typing import Iterable
+ 
++from reportlab.lib.styles import ParagraphStyle
+ from reportlab.platypus import Flowable, Image as ReportLabImage, Paragraph, Table
+ 
+ from ....schema import (
+@@ -18,8 +20,8 @@
+     ImageBlock,
+     ImageBodyBlock,
+     ImagePayloadBlock,
++    InlineContentBlock,
+     IndexBlock,
+-    InlineContentBlock,
+     ListBlock,
+     MiddleJson,
+     PageAuxTextBlock,
+@@ -30,6 +32,7 @@
+     TextSpan,
+     TitleBlockBase,
+ )
++from ....content.inline import inline_plain_text
+ from ....document.pdf.layout import LAYOUT_EXTENSION
+ from ...contracts import AssetResolver
+ from ..common.planner import PlannedBlock
+@@ -46,6 +49,10 @@
+ 
+ _CONTAINER_TYPES = (ImageBlock, TableBlock, ChartBlock, CodeBlock, ListBlock, IndexBlock)
+ _STANDARD_TABLE_BUILDER = _PdfRenderer._html_tables
++_INDEX_CHAPTER_RE = re.compile(r"^\s*(?:第[一二三四五六七八九十百千\d]+[章节篇部]|绪论|前言|序言|后记|附录)")
++_INDEX_SECTION_RE = re.compile(r"^\s*§")
++_INDEX_EXERCISE_RE = re.compile(r"^\s*习题")
++_INDEX_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)*)(\.?)")
+ 
+ 
+ class OriginalPdfRenderer(_PdfRenderer):
+@@ -76,6 +83,13 @@
+         self.styles.spatial_table.backColor = None
+         self.styles.spatial_table.borderWidth = 0
+         self.styles.spatial_table.borderPadding = 0
++        self.index_entry_style = ParagraphStyle(
++            "DocVortex Original Index Entry",
++            parent=self.styles.body,
++            leading=13,
++            spaceBefore=0,
++            spaceAfter=0,
++        )
+ 
+     def render(self) -> bytes:
+         """逐源页绘制所有块并保留空白页，不消费公共逻辑合并计划。"""
+@@ -193,6 +207,10 @@
+     ) -> list[PreparedBlock]:
+         """物化有独立原框的叶子；缺子框的组合整体准备且不参与字号统计。"""
+         if isinstance(block, _CONTAINER_TYPES):
++            if isinstance(block, IndexBlock) and not all(child.bbox is not None for child in block.content):
++                inferred = self._prepare_inferred_index_entries(block, page_idx, page_width, page_height)
++                if inferred:
++                    return inferred
+             if all(child.bbox is not None for child in block.content):
+                 prepared = []
+                 for child in block.content:
+@@ -231,13 +249,66 @@
+                 item.body_base_font_size = min(sizes)
+         return [item]
+ 
++    def _prepare_inferred_index_entries(
++        self,
++        block: IndexBlock,
++        page_idx: int,
++        page_width: float,
++        page_height: float,
++    ) -> list[PreparedBlock]:
++        """为缺少逐项坐标的目录补回行框和层级缩进，避免整组被统一压小。"""
++        entries = list(_flatten_index_entries(block.content))
++        if not entries or block.bbox is None:
++            return []
++        x0, y0, x1, y1 = block.bbox
++        step = (y1 - y0) / len(entries)
++        if step <= 0:
++            return []
++        indent = max(0.012, min(0.04, (x1 - x0) / 36))
++        previous_level = 0
++        section_open = False
++        prepared: list[PreparedBlock] = []
++        for position, (child, nested_depth) in enumerate(entries):
++            text = inline_plain_text(child.content)
++            level, section_open = _infer_index_level(
++                text,
++                previous_level=previous_level,
++                section_open=section_open,
++                nested_depth=nested_depth,
++            )
++            previous_level = level
++            if child.bbox is None:
++                left = min(x1 - 0.001, x0 + level * indent)
++                top = y0 + position * step
++                bottom = top + step
++                child_with_bbox = child.model_copy(deep=True)
++                child_with_bbox.bbox = (left, top, x1, bottom)
++            else:
++                child_with_bbox = child
++            prepared.extend(
++                self._prepare_block(
++                    child_with_bbox,
++                    page_idx,
++                    page_width,
++                    page_height,
++                    index_entry=True,
++                )
++            )
++        self._diagnostic(
++            "pdf_index_hierarchy_inferred",
++            f"Rebuilt {len(entries)} index rows with source-ratio indentation",
++            page_idx,
++            block,
++        )
++        return prepared
++
+     def _block_flowables(self, block: BlockBase, page_idx: int, *, index_entry: bool = False) -> list[Flowable]:
+         """支持固定布局展开后的正文、辅助文字、视觉主体和注释叶子。"""
+         if index_entry and isinstance(block, (TextBlock, TitleBlockBase)):
+             spans = block.content
+             if block.anchor and spans:
+                 spans = [HyperlinkSpan(type="hyperlink", url=f"#{block.anchor}", content=_flatten_non_link_spans(spans))]
+-            return [self._paragraph(spans, self.styles.body, page_idx, block)]
++            return [self._paragraph(spans, self.index_entry_style, page_idx, block)]
+         if isinstance(block, TableBodyBlock):
+             return [self._structured_table(block, page_idx)]
+         if isinstance(block, (ImageBodyBlock, ChartBodyBlock)):
+@@ -512,6 +583,41 @@
+             pending.extend(reversed(block.content))
+ 
+ 
++def _flatten_index_entries(content: Iterable[object], nested_depth: int = 0) -> Iterable[tuple[object, int]]:
++    """按显示顺序展开嵌套目录，并保留已有的真实嵌套层级。"""
++    for child in content:
++        if isinstance(child, IndexBlock):
++            yield from _flatten_index_entries(child.content, nested_depth + 1)
++        else:
++            yield child, nested_depth
++
++
++def _infer_index_level(
++    text: str,
++    *,
++    previous_level: int,
++    section_open: bool,
++    nested_depth: int,
++) -> tuple[int, bool]:
++    """从目录编号推断显示层级；仅用于源结果没有逐行 bbox 的情况。"""
++    normalized = text.strip()
++    if _INDEX_CHAPTER_RE.match(normalized):
++        return min(3, nested_depth), False
++    if _INDEX_SECTION_RE.match(normalized):
++        return min(3, nested_depth + 1), True
++    if _INDEX_EXERCISE_RE.match(normalized):
++        return min(3, nested_depth + 1), section_open
++    match = _INDEX_NUMBER_RE.match(normalized)
++    if match is not None:
++        number, trailing_dot = match.groups()
++        if "." in number:
++            return min(3, nested_depth + number.count(".")), section_open
++        if trailing_dot:
++            return min(3, nested_depth + (2 if section_open else 1)), section_open
++        return min(3, nested_depth), False
++    return min(3, max(nested_depth, previous_level)), section_open
++
++
+ class _RegionImage(Flowable):
+     """保留既有转正素材，通过 Canvas 变换恢复源页方向，避免再次编码图片。"""
+ 

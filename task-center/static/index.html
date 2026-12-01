@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>MinerU 任务中心</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261023-restore">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="#/" aria-label="返回任务列表">
+        <span class="brand-mark">M</span>
+        <span>
+          <strong>MinerU</strong>
+          <small>本地任务中心</small>
+        </span>
+      </a>
+
+      <div class="topbar-actions">
+        <span class="connection" id="connection">
+          <span class="connection-dot"></span>
+          <span id="connectionText">正在连接</span>
+        </span>
+        <button class="button button-secondary" id="imageOcrButton">图片 OCR</button>
+        <input id="imageFileInput" type="file" accept=".bmp,.gif,.jpeg,.jpg,.png,.tif,.tiff,.webp" hidden>
+        <a class="button button-primary" id="newTaskLink" href="http://127.0.0.1:7860">
+          <span class="plus">＋</span> 新建 OCR
+        </a>
+      </div>
+    </header>
+
+    <main id="listView">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">LOCAL DOCUMENT WORKSPACE</p>
+          <h1>所有 OCR 任务，<br><span>一处掌握。</span></h1>
+          <p class="hero-copy">关闭浏览器不会丢失任务记录。解析结果完成后会自动保存到本机。</p>
+        </div>
+        <div class="hero-orb" aria-hidden="true">
+          <div class="orb-ring"></div>
+          <div class="orb-core">OCR</div>
+        </div>
+      </section>
+
+      <section class="stats" aria-label="任务统计">
+        <button class="stat-card" data-filter="running">
+          <span class="stat-icon is-live">●</span>
+          <span class="stat-value" id="statRunning">0</span>
+          <span class="stat-label">正在解析</span>
+        </button>
+        <button class="stat-card" data-filter="queued">
+          <span class="stat-icon is-queue">◷</span>
+          <span class="stat-value" id="statQueued">0</span>
+          <span class="stat-label">排队等待</span>
+        </button>
+        <button class="stat-card" data-filter="completed">
+          <span class="stat-icon is-done">✓</span>
+          <span class="stat-value" id="statCompleted">0</span>
+          <span class="stat-label">已完成</span>
+        </button>
+        <button class="stat-card" data-filter="failed">
+          <span class="stat-icon is-failed">!</span>
+          <span class="stat-value" id="statFailed">0</span>
+          <span class="stat-label">失败或取消</span>
+        </button>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>任务队列</h2>
+            <p id="syncMeta">等待同步</p>
+          </div>
+          <div class="toolbar">
+            <div class="filters" role="group" aria-label="筛选任务">
+              <button class="filter is-active" data-filter="all">全部</button>
+              <button class="filter" data-filter="active">进行中</button>
+              <button class="filter" data-filter="completed">已完成</button>
+              <button class="filter" data-filter="failed">异常</button>
+            </div>
+            <button class="icon-button" id="refreshButton" title="立即刷新" aria-label="立即刷新">↻</button>
+          </div>
+        </div>
+
+        <div class="task-list" id="taskList" aria-live="polite">
+          <div class="loading-card">
+            <span class="spinner"></span>
+            <span>正在读取本地任务记录…</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <main id="detailView" hidden>
+      <button class="back-button" id="backButton">← 返回任务列表</button>
+
+      <section class="detail-hero">
+        <div class="detail-heading">
+          <span class="status-badge" id="detailStatus">—</span>
+          <h1 id="detailTitle">任务详情</h1>
+          <p id="detailSubtitle"></p>
+        </div>
+        <div class="detail-actions" id="detailActions"></div>
+      </section>
+
+      <section class="reader-workspace">
+        <div class="workspace-toolbar">
+          <div>
+            <p class="section-kicker">RESTORED WORKSPACE</p>
+            <h2>原文与识别结果</h2>
+          </div>
+          <div class="workspace-actions">
+            <a class="button button-ghost" id="downloadSourceButton" hidden>下载原文</a>
+            <a class="button button-ghost" id="downloadMarkdownButton" hidden>下载 Markdown</a>
+            <button class="button button-primary" id="exportPdfButton" hidden>导出 OCR 重绘 PDF</button>
+          </div>
+        </div>
+        <div class="reader-grid">
+          <article class="reader-pane source-pane">
+            <div class="pane-head">
+              <span>源文件</span>
+              <small id="sourceMeta"></small>
+            </div>
+            <div class="pane-content source-content" id="sourceViewer"></div>
+          </article>
+          <article class="reader-pane markdown-pane">
+            <div class="pane-head">
+              <span>Markdown 识别结果</span>
+              <small id="markdownMeta"></small>
+            </div>
+            <div class="markdown-reader" id="markdownReader">
+              <div class="reader-empty">加载识别结果…</div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="detail-grid">
+        <article class="panel progress-panel">
+          <div class="panel-head compact">
+            <div>
+              <p class="section-kicker">PROGRESS</p>
+              <h2>处理进度</h2>
+            </div>
+            <strong class="progress-number" id="detailPercent">—</strong>
+          </div>
+          <div class="progress-track large"><span id="detailProgressBar"></span></div>
+          <div class="progress-copy">
+            <span id="detailActivity">等待任务状态</span>
+            <span id="detailElapsed"></span>
+          </div>
+          <div class="error-box" id="detailError" hidden></div>
+        </article>
+
+        <article class="panel info-panel">
+          <p class="section-kicker">DETAILS</p>
+          <h2>任务信息</h2>
+          <dl class="meta-grid" id="detailMeta"></dl>
+        </article>
+      </section>
+
+      <section class="panel outputs-panel">
+        <div class="panel-head compact">
+          <div>
+            <p class="section-kicker">OUTPUT</p>
+            <h2>结果文件</h2>
+          </div>
+          <button class="button button-secondary" id="openFolderButton" hidden>打开结果文件夹</button>
+        </div>
+        <div class="output-list" id="outputList"></div>
+      </section>
+    </main>
+
+    <main id="imageView" hidden>
+      <button class="back-button" id="imageBackButton">← 返回任务列表</button>
+      <section class="image-viewer-head">
+        <div>
+          <p class="section-kicker">IMAGE OCR VIEWER</p>
+          <h1 id="imageTitle">图片文字识别</h1>
+          <p id="imageStatus">正在准备图片…</p>
+        </div>
+        <div class="workspace-actions">
+          <button class="button button-ghost" id="toggleTextBoxes">显示文本框</button>
+          <button class="button button-primary" id="toggleTextSidebar">查看识别文字</button>
+        </div>
+      </section>
+      <section class="image-workspace">
+        <div class="image-toolbar">
+          <div class="image-toolbar-group">
+            <button class="icon-button" id="imageZoomOut" title="缩小">−</button>
+            <span id="imageZoomLabel">100%</span>
+            <button class="icon-button" id="imageZoomIn" title="放大">＋</button>
+            <button class="button button-ghost is-compact" id="imageFit">适应窗口</button>
+          </div>
+          <span id="imageMeta"></span>
+        </div>
+        <div class="image-layout" id="imageLayout">
+          <div class="image-scroll" id="imageScroll">
+            <div class="image-stage" id="imageStage">
+              <img id="imageCanvas" alt="待识别图片">
+              <div class="image-text-overlay" id="imageTextOverlay"></div>
+            </div>
+            <div class="reader-empty image-loading" id="imageLoading"></div>
+          </div>
+          <aside class="ocr-sidebar" id="ocrSidebar">
+            <div class="pane-head">
+              <span>识别文字</span>
+              <button class="mini-action" id="copyAllText">复制全文</button>
+            </div>
+            <pre class="ocr-sidebar-text" id="ocrSidebarText"></pre>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>MinerU 4 · 仅限本机 <strong>127.0.0.1</strong></span>
+      <span id="footerSync"></span>
+    </footer>
+  </div>
+
+  <dialog class="action-dialog" id="actionDialog">
+    <form method="dialog">
+      <span class="dialog-icon" id="dialogIcon">!</span>
+      <h2 id="dialogTitle">确认操作</h2>
+      <p id="dialogMessage"></p>
+      <label class="danger-option" id="deleteFilesOption" hidden>
+        <input type="checkbox" id="deleteFilesCheckbox">
+        同时删除已保存的本地结果文件
+      </label>
+      <div class="dialog-actions">
+        <button class="button button-ghost" value="cancel">返回</button>
+        <button class="button button-danger" id="dialogConfirm" value="confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=20261023-restore"></script>
+</body>
+</html>

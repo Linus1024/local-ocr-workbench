@@ -1,0 +1,94 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #34363b;
+  color: #f5f6f8;
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+.pdf-toolbar {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 0 10px;
+  color: #dfe3ea;
+  background: rgba(28, 30, 34, 0.96);
+  font-size: 12px;
+}
+
+.pdf-toolbar button,
+.pdf-toolbar input {
+  height: 28px;
+  border: 1px solid #555a64;
+  border-radius: 6px;
+  color: inherit;
+  background: #3b3e45;
+}
+
+.pdf-toolbar button {
+  min-width: 30px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.pdf-toolbar button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.pdf-toolbar input {
+  width: 50px;
+  padding: 0 5px;
+  text-align: center;
+}
+
+.separator {
+  width: 1px;
+  height: 20px;
+  margin: 0 5px;
+  background: #555a64;
+}
+
+#status {
+  padding: 10px;
+  color: #d5d8df;
+  font-size: 12px;
+  text-align: center;
+}
+
+#status:empty {
+  display: none;
+}
+
+#viewer-container {
+  position: absolute;
+  inset: 42px 0 0;
+  overflow: auto;
+  padding: 12px 0 28px;
+}
+
+.pdfViewer.removePageBorders .page {
+  margin: 0 auto 12px;
+  border: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.26);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

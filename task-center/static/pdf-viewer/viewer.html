@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>原文预览</title>
+  <link rel="stylesheet" href="/pdf-viewer/vendor/pdfjs/legacy/web/pdf_viewer.css">
+  <link rel="stylesheet" href="/static/pdf-viewer/viewer.css">
+  <script type="module" src="/static/pdf-viewer/viewer.mjs?v=20261022-pdfjs3"></script>
+</head>
+<body>
+  <nav class="pdf-toolbar" aria-label="PDF 阅读控件">
+    <button id="previous" type="button" disabled>‹</button>
+    <label>
+      <span class="sr-only">页码</span>
+      <input id="page" type="number" min="1" value="1" disabled>
+    </label>
+    <span>/</span>
+    <output id="pages">—</output>
+    <button id="next" type="button" disabled>›</button>
+    <span class="separator"></span>
+    <button id="zoom-out" type="button" disabled>−</button>
+    <output id="scale">—</output>
+    <button id="zoom-in" type="button" disabled>+</button>
+    <button id="fit" type="button" disabled>适应宽度</button>
+  </nav>
+  <div id="status" role="status" aria-live="polite">正在加载原文…</div>
+  <div id="viewer-container" tabindex="0"><div id="viewer" class="pdfViewer"></div></div>
+</body>
+</html>

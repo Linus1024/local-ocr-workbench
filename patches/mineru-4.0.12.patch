@@ -1,0 +1,329 @@
+diff --git a/mineru/kit/gradio/app.py b/mineru/kit/gradio/app.py
+--- a/mineru/kit/gradio/app.py
++++ b/mineru/kit/gradio/app.py
+@@ -6,6 +6,7 @@
+ import html
+ import json
+ import os
++import re
+ import time
+ import uuid
+ from contextlib import suppress
+@@ -1224,6 +1225,106 @@
+                 **private_event_kwargs,
+             )
+ 
++        restore_outputs = [
++            status_panel,
++            html_output,
++            image_preview,
++            office_preview,
++            generic_preview,
++            artifact_state,
++            active_run_id,
++            *download_buttons.values(),
++            json_output,
++            pdf_viewer,
++        ]
++
++        def restore_saved_run(request: object | None = None) -> tuple[Any, ...]:
++            """从 URL 的 restore 参数恢复同一套 Gradio 结果组件。"""
++            query = getattr(request, "query_params", None)
++            if query is None:
++                query = getattr(getattr(request, "request", None), "query_params", {})
++            run_name = query.get("restore") if hasattr(query, "get") else None
++            if not run_name:
++                return tuple(gr.skip() for _ in restore_outputs)
++            try:
++                artifacts = load_run_artifacts(output_root, str(run_name))
++                public_base_url = _gradio_public_base_url(request)
++                rendered_html = render_html_preview(artifacts, public_base_url=public_base_url)
++                structured_json = artifacts.structured_content_path.read_text(encoding="utf-8")
++                is_image = artifacts.file_suffix in IMAGE_EXTENSIONS
++                image_update = (
++                    gr.update(value=str(artifacts.source_path), visible=True)
++                    if is_image
++                    else gr.update(visible=False)
++                )
++                preview_path = artifacts.layout_pdf_path or artifacts.origin_pdf_path
++                if preview_path is not None:
++                    viewer_url = (
++                        f"{public_base_url}/gradio_api/file="
++                        f"{quote(Path(viewer_entry).as_posix(), safe='/:')}"
++                    )
++                    file_url = (
++                        f"{public_base_url}/gradio_api/file="
++                        f"{quote(preview_path.as_posix(), safe='/:')}"
++                    )
++                    messages = {
++                        name: localized_text(name)
++                        for name in (
++                            "preview",
++                            "pdf_loading",
++                            "pdf_previous",
++                            "pdf_next",
++                            "pdf_page",
++                            "pdf_zoom_out",
++                            "pdf_zoom_in",
++                            "pdf_fit_width",
++                            "pdf_invalid",
++                            "pdf_password",
++                            "pdf_load_failed",
++                        )
++                    }
++                    params = (
++                        f"file={quote(file_url, safe='')}&"
++                        f"messages={quote(json.dumps(messages, ensure_ascii=False), safe='')}"
++                    )
++                    pdf_html = (
++                        '<iframe class="mineru-pdf-frame" title="'
++                        f'{html.escape(localized_text("preview"), quote=True)}" '
++                        f'src="{html.escape(viewer_url + "?document=restored#" + params, quote=True)}">'
++                        "</iframe>"
++                    )
++                else:
++                    pdf_html = preview_placeholder("result_ready")
++                button_updates = _download_updates(gr, interactive=True, run_id=artifacts.root.name)[1:]
++                values = (
++                    _status_html(STATUS_COMPLETED),
++                    rendered_html,
++                    image_update,
++                    gr.update(visible=False),
++                    gr.update(visible=False),
++                    artifacts.as_state(),
++                    artifacts.root.name,
++                    *button_updates,
++                    structured_json,
++                    pdf_html,
++                )
++                return values
++            except Exception as exc:
++                logger.exception("Failed to restore Gradio run {}", run_name)
++                skipped = [gr.skip() for _ in restore_outputs]
++                skipped[0] = _status_html(f"Failed: {exc}")
++                return tuple(skipped)
++
++        restore_saved_run.__annotations__["request"] = gr.Request
++        demo.load(
++            fn=restore_saved_run,
++            inputs=[],
++            outputs=restore_outputs,
++            queue=False,
++            show_progress="hidden",
++            api_visibility="private",
++        )
++
+     demo._mineru_kit_css = app_css
+     demo._mineru_kit_js = app_js
+     demo._mineru_kit_launch_kwargs = {"i18n": i18n, "css": app_css, "js": app_js}
+@@ -1387,4 +1488,45 @@
+     return handler
+ 
+ 
++def load_run_artifacts(output_root: Path, run_name: str) -> RunArtifacts:
++    """从持久化 Gradio 运行目录恢复完整结果状态。"""
++    if not run_name or Path(run_name).name != run_name:
++        raise ValueError("Invalid run name")
++    root = (output_root / "gradio" / run_name).resolve()
++    allowed_root = (output_root / "gradio").resolve()
++    if not root.is_relative_to(allowed_root) or not root.is_dir():
++        raise ValueError("Run directory does not exist")
++    source_files = sorted(root.glob("source.*"))
++    if not source_files:
++        raise ValueError("Run source file is missing")
++    source = source_files[0].resolve()
++    required = {
++        "middle_json_path": root / "middle_json.json",
++        "markdown_path": root / "markdown.md",
++        "structured_content_path": root / "structured_content.json",
++        "downloads_dir": root / "downloads",
++    }
++    if any(not path.exists() for path in required.values()):
++        raise ValueError("Run result files are incomplete")
++    stem = re.sub(r"_[0-9a-f]{12}$", "", root.name)
++    if stem == root.name or not stem:
++        raise ValueError("Run directory name is invalid")
++    origin_pdf = (root / "origin.pdf") if (root / "origin.pdf").is_file() else None
++    layout_pdf = (root / "layout.pdf") if (root / "layout.pdf").is_file() else None
++    return RunArtifacts(
++        root=root,
++        stem=stem,
++        source_path=source,
++        middle_json_path=required["middle_json_path"].resolve(),
++        markdown_path=required["markdown_path"].resolve(),
++        structured_content_path=required["structured_content_path"].resolve(),
++        downloads_dir=required["downloads_dir"].resolve(),
++        file_suffix=source.suffix.lower().lstrip("."),
++        origin_pdf_path=origin_pdf,
++        layout_pdf_path=layout_pdf,
++        page_indices=(),
++        generated_downloads={},
++    )
++
++
+ __all__ = ["build_gradio_app", "launch_gradio"]
+diff --git a/mineru/kit/gradio/artifacts.py b/mineru/kit/gradio/artifacts.py
+--- a/mineru/kit/gradio/artifacts.py
++++ b/mineru/kit/gradio/artifacts.py
+@@ -33,6 +33,7 @@
+     HtmlRenderOptions,
+     LatexRenderOptions,
+     MarkdownRenderOptions,
++    PdfLayout,
+     PdfRenderOptions,
+     RenderFormat,
+     StructuredContentRenderOptions,
+@@ -424,8 +425,10 @@
+         )
+         target.write_bytes(value)
+     elif download_format == "pdf":
+-        target = artifacts.downloads_dir / f"{artifacts.stem}_rendered.pdf"
++        # 使用带版本语义的新文件名，避免误用旧版按扫描页面比例生成的 PDF。
++        target = artifacts.downloads_dir / f"{artifacts.stem}_clear_layout_v3.pdf"
+         _ensure_path_inside(artifacts.root, target)
++        normalize_pdf_page_geometry(middle_json)
+         value = cast(
+             bytes,
+             render(
+@@ -434,6 +437,7 @@
+                 options=PdfRenderOptions(
+                     document_title=artifacts.stem,
+                     asset_resolver=_asset_resolver(artifacts.root),
++                    layout=PdfLayout.ORIGINAL if artifacts.file_suffix == "pdf" else PdfLayout.REFLOW,
+                 ),
+             ),
+         )
+@@ -455,6 +459,32 @@
+     _ensure_path_inside(artifacts.root, target)
+     artifacts.generated_downloads[download_format] = target
+     return str(target)
++
++
++def normalize_pdf_page_geometry(middle_json: MiddleJson) -> None:
++    """仅收缩异常巨大的扫描页面，并始终对宽高使用同一个缩放系数。"""
++    max_width = 900.0
++    max_height = 650.0
++    large_scan_edge = 1200.0
++    layout = middle_json.extensions.get("docvortex_layout")
++    if not isinstance(layout, dict) or not isinstance(layout.get("pages"), list):
++        return
++    retained_indices = {page.page_idx for page in middle_json.pages}
++    for page in layout["pages"]:
++        if not isinstance(page, dict):
++            continue
++        page_idx = page.get("page_idx")
++        if retained_indices and page_idx not in retained_indices:
++            continue
++        width_pt = float(page.get("width_pt") or 0)
++        height_pt = float(page.get("height_pt") or 0)
++        if width_pt <= 0 or height_pt <= 0:
++            continue
++        if max(width_pt, height_pt) <= large_scan_edge:
++            continue
++        scale = min(1.0, max_height / height_pt, max_width / width_pt)
++        page["width_pt"] = width_pt * scale
++        page["height_pt"] = height_pt * scale
+ 
+ 
+ def _prepare_origin_pdf(
+@@ -654,7 +684,7 @@
+         "docx": f"{artifacts.stem}.docx",
+         "latex": f"{artifacts.stem}_latex.zip",
+         "epub": f"{artifacts.stem}.epub",
+-        "pdf": f"{artifacts.stem}_rendered.pdf",
++        "pdf": f"{artifacts.stem}_clear_layout_v3.pdf",
+     }
+     name = names.get(format_name)
+     return artifacts.downloads_dir / name if name is not None else None
+diff --git a/mineru/kit/gradio/conversion.py b/mineru/kit/gradio/conversion.py
+--- a/mineru/kit/gradio/conversion.py
++++ b/mineru/kit/gradio/conversion.py
+@@ -6,6 +6,7 @@
+ import json
+ from collections.abc import Callable
+ from dataclasses import dataclass, field
++from pathlib import Path
+ from typing import Any, ParamSpec, TypeVar
+ 
+ from .status import STATUS_COMPLETED, STATUS_PREPARING_REQUEST, ParseStatusUpdate, StatusPanelState
+@@ -38,11 +39,15 @@
+         if self.cancelled or (self.terminal and not replace_failure) or not self.state.append(message, at=at):
+             return
+         self.terminal = self.state.message == STATUS_COMPLETED or self.state.message.startswith("Failed:")
++        restore_name = ""
++        if self.artifacts and self.artifacts.get("root"):
++            restore_name = Path(str(self.artifacts["root"])).name
+         self.snapshot = json.dumps(
+             {
+                 "run_id": self.run_id,
+                 "sequence": self.state.sequence,
+                 "terminal": self.terminal,
++                "restore": restore_name,
+                 "html": self.state.render(),
+             },
+             ensure_ascii=False,
+diff --git a/mineru/resources/gradio_conversion.js b/mineru/resources/gradio_conversion.js
+--- a/mineru/resources/gradio_conversion.js
++++ b/mineru/resources/gradio_conversion.js
+@@ -1,6 +1,8 @@
+ // 普通响应携带完整快照；任务身份与序号检查先于任何可见组件更新。
+ (action, ...args) => {
+-    const state = window.__mineruConversion ??= { revision: 0, runId: "", sequence: 0, terminal: false, applied: false };
++    const state = window.__mineruConversion ??= {
++        revision: 0, runId: "", sequence: 0, terminal: false, applied: false, restoreTimer: null,
++    };
+     // 使用 Gradio 的空更新保留当前组件，且本脚本的响应不经过生成器差分。
+     const skip = () => ({ __type__: "update" });
+     const timer = (active) => ({ __type__: "update", active });
+@@ -22,9 +24,27 @@
+         if (state.previewLoad) document.removeEventListener("load", state.previewLoad, true);
+         state.previewLoad = null;
+     };
++    const stopRestore = () => {
++        if (state.restoreTimer) window.clearTimeout(state.restoreTimer);
++        state.restoreTimer = null;
++    };
++    const scheduleRestore = (snapshot) => {
++        stopRestore();
++        if (!snapshot?.terminal || !snapshot.restore || state.applied) return;
++        state.restoreTimer = window.setTimeout(() => {
++            state.restoreTimer = null;
++            if (state.applied || state.runId !== snapshot.run_id) return;
++            const target = new URL(window.location.href);
++            target.hash = "";
++            target.search = "";
++            target.searchParams.set("restore", snapshot.restore);
++            window.location.replace(target.toString());
++        }, 3000);
++    };
+ 
+     if (action === "begin") {
+         stopPreviewLog();
++        stopRestore();
+         state.runId = uuid4().replaceAll("-", "");
+         state.revision += 1;
+         state.sequence = 0;
+@@ -35,6 +55,7 @@
+     }
+     if (action === "cancel") {
+         stopPreviewLog();
++        stopRestore();
+         const previous = state.runId ? JSON.stringify({ run_id: state.runId, revision: state.revision }) : "";
+         state.runId = "";
+         state.terminal = true;
+@@ -47,6 +68,7 @@
+             || !Number.isInteger(snapshot.sequence) || snapshot.sequence <= state.sequence) return [skip(), skip()];
+         state.sequence = snapshot.sequence;
+         state.terminal = Boolean(snapshot.terminal);
++        scheduleRestore(snapshot);
+         return [snapshot.html, timer(!state.terminal)];
+     }
+     if (action === "result") {
+@@ -60,6 +82,7 @@
+         state.sequence = receipt.sequence;
+         state.terminal = true;
+         state.applied = true;
++        stopRestore();
+         console.info("[MinerU WebUI] result received", JSON.stringify({
+             run_id: receipt.run_id, ready_at: receipt.ready_at, received_at: Date.now() / 1000,
+         }));

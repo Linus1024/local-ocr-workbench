@@ -1,0 +1,49 @@
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  static-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python syntax
+        run: python -m compileall -q task-center scripts tests
+      - name: JavaScript syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem task-center/static -Recurse -File |
+            Where-Object { $_.Extension -in ".js", ".mjs" } |
+            ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+      - name: Unit tests without optional OCR dependencies
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+  patch-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download pinned upstream wheels
+        run: python -m pip download --no-deps --dest upstream mineru==4.0.12 docvortex==0.5.16
+      - name: Verify patches against clean wheels
+        shell: pwsh
+        run: |
+          $mine = (Get-ChildItem upstream/mineru-4.0.12-*.whl | Select-Object -First 1).FullName
+          $doc = (Get-ChildItem upstream/docvortex-0.5.16-*.whl | Select-Object -First 1).FullName
+          New-Item -ItemType Directory clean,site-packages | Out-Null
+          python -m zipfile -e $mine clean
+          python -m zipfile -e $doc clean
+          Copy-Item clean/mineru site-packages/mineru -Recurse
+          Copy-Item clean/docvortex site-packages/docvortex -Recurse
+          git -C site-packages apply --check --ignore-whitespace ../patches/mineru-4.0.12.patch
+          git -C site-packages apply --check --ignore-whitespace ../patches/docvortex-0.5.16.patch

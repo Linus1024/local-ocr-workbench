@@ -1,0 +1,6 @@
+model:
+  source: local
+  base_dir: '<PROJECT_ROOT>/data/mineru-home/models'
+  small_backend: torch
+  vlm:
+    engine: lmdeploy
