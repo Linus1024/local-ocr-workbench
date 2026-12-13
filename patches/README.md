@@ -15,6 +15,9 @@ The patch set covers:
 
 - Native Gradio run restoration and layout preview fixes
 - PDF layout preservation and page-aspect-ratio handling
+- Uniform document body typography with safe-area expansion for tight OCR boxes
+- Formula reflow before scaling and minimum-size diagnostics
+- Uniform upscaling of unusually small pages to preserve readable body text
 - OCR directory hierarchy recovery
 - CJK text in formula rendering
 - Large-result recovery-page fallback

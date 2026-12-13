@@ -18,7 +18,200 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
  
  
  class PdfFormulaError(ValueError):
-@@ -278,20 +281,29 @@
+@@ -107,6 +110,7 @@
+         font_size: float = 10.5,
+         location: str = "",
+         page_index: int | None = None,
++        latex: str | None = None,
+     ) -> None:
+         """保存公式、可选编号以及延迟到 wrap 阶段计算的缩放参数。"""
+         super().__init__()
+@@ -115,6 +119,7 @@
+         self.font_size = font_size
+         self.location = location
+         self.page_index = page_index
++        self.latex = latex
+         self._available_width = formula.width
+         self._formula_scale = 1.0
+         self._tag_scale = 1.0
+@@ -122,6 +127,46 @@
+         self.height = formula.height
+         self.formula_rect = (0.0, 0.0, formula.width, formula.height)
+         self.tag_rect: tuple[float, float, float, float] | None = None
++
++    def clone(self) -> DisplayFormulaFlowable:
++        """复制一个独立试排对象，避免多个安全区域共享可变缩放状态。"""
++        flowable = DisplayFormulaFlowable(
++            self.formula,
++            self.tag,
++            font_size=self.font_size,
++            location=self.location,
++            page_index=self.page_index,
++            latex=self.latex,
++        )
++        flowable.spaceBefore = self.spaceBefore
++        flowable.spaceAfter = self.spaceAfter
++        return flowable
++
++    def with_line_breaks(
++        self,
++        renderer: FormulaRenderer,
++        *,
++        max_parts: int,
++        gap_factor: float = 0.2,
++    ) -> DisplayFormulaFlowable | None:
++        """按需把顶层运算符分段并叠成多行，保留同一个公式编号。"""
++        if not self.latex:
++            return None
++        parts = split_formula_latex(self.latex, max_parts=max_parts)
++        if len(parts) < 2:
++            return None
++        try:
++            vectors = tuple(renderer.render(part, inline=False, font_size=self.font_size) for part in parts)
++        except PdfFormulaError:
++            return None
++        stacked = _stack_formula_vectors(vectors, gap=max(0.5, self.font_size * gap_factor))
++        template = self.clone()
++        template.formula = stacked
++        template._available_width = stacked.width
++        template.width = stacked.width
++        template.height = stacked.height
++        template.latex = None
++        return template
+ 
+     @property
+     def effective_font_size(self) -> float:
+@@ -258,6 +303,129 @@
+     return content, None
+ 
+ 
++_RELATION_COMMANDS = {
++    "approx",
++    "equiv",
++    "ge",
++    "geq",
++    "le",
++    "leq",
++    "neq",
++    "sim",
++    "to",
++    "Rightarrow",
++}
++_ADDITIVE_COMMANDS = {"mp", "pm"}
++_CONTROL_WORD_RE = re.compile(r"\\([A-Za-z]+)")
++
++
++def split_formula_latex(latex: str, *, max_parts: int = 4) -> list[str]:
++    """只在顶层关系符或加减符处断行，跳过分组、命令和环境内部。"""
++    if max_parts < 2 or not latex.strip():
++        return [latex]
++    relations, additives = _top_level_formula_operators(latex)
++    spans = relations or additives
++    if not spans:
++        return [latex]
++    cut_positions = [end if kind == "relation" else start for start, end, kind in spans]
++    if len(cut_positions) > max_parts - 1:
++        selected = []
++        for index in range(max_parts - 1):
++            position = round(index * (len(cut_positions) - 1) / max(max_parts - 2, 1))
++            selected.append(cut_positions[position])
++        cut_positions = sorted(set(selected))
++    parts = []
++    start = 0
++    for cut in [*cut_positions, len(latex)]:
++        if cut <= start or cut >= len(latex):
++            continue
++        part = latex[start:cut].strip()
++        if part:
++            parts.append(part)
++        start = cut
++    tail = latex[start:].strip()
++    if tail:
++        parts.append(tail)
++    return parts if len(parts) >= 2 else [latex]
++
++
++def _top_level_formula_operators(latex: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
++    """收集不在花括号或 LaTeX 环境内的关系符与二元加减符。"""
++    relations: list[tuple[int, int, str]] = []
++    additives: list[tuple[int, int, str]] = []
++    brace_depth = 0
++    environment_depth = 0
++    index = 0
++    while index < len(latex):
++        character = latex[index]
++        if character == "{":
++            brace_depth += 1
++            index += 1
++            continue
++        if character == "}":
++            brace_depth = max(0, brace_depth - 1)
++            index += 1
++            continue
++        if character == "\\":
++            match = _CONTROL_WORD_RE.match(latex, index)
++            if match is None:
++                index += 2
++                continue
++            command = match.group(1)
++            if command == "begin":
++                environment_depth += 1
++            elif command == "end":
++                environment_depth = max(0, environment_depth - 1)
++            if brace_depth == 0 and environment_depth == 0:
++                if command in _RELATION_COMMANDS:
++                    relations.append((index, match.end(), "relation"))
++                elif command in _ADDITIVE_COMMANDS:
++                    additives.append((index, match.end(), "additive"))
++            index = match.end()
++            continue
++        if brace_depth == 0 and environment_depth == 0:
++            if character in "=<>":
++                relations.append((index, index + 1, "relation"))
++            elif character in "+-" and _is_binary_operator(latex, index):
++                additives.append((index, index + 1, "additive"))
++        index += 1
++    return relations, additives
++
++
++def _is_binary_operator(latex: str, position: int) -> bool:
++    """排除公式开头、等号后和括号后的正负号。"""
++    cursor = position - 1
++    while cursor >= 0 and latex[cursor].isspace():
++        cursor -= 1
++    if cursor < 0:
++        return False
++    return latex[cursor] not in "=+-*/^_,([{"
++
++
++def _stack_formula_vectors(vectors: tuple[FormulaVector, ...], *, gap: float) -> FormulaVector:
++    """把多段公式矢量合成一个按行居中的 Drawing。"""
++    width = max(vector.width for vector in vectors)
++    height = sum(vector.height for vector in vectors) + gap * (len(vectors) - 1)
++    drawing = Drawing(width, height)
++    cursor = height
++    for vector in vectors:
++        cursor -= vector.height
++        row = Group()
++        row.add(vector.drawing)
++        row.translate((width - vector.width) / 2, cursor)
++        drawing.add(row)
++        cursor -= gap
++    return FormulaVector(
++        drawing=drawing,
++        width=width,
++        height=height,
++        ascent=height,
++        descent=0.0,
++        axis_height=0.0,
++        multiline=True,
++    )
++
++
+ def draw_inline_formula(
+     canvas: Any,
+     image: InlineFormulaImage,
+@@ -278,20 +446,29 @@
      try:
          with _ZIAMATH_LOCK:
              previous_svg2 = ziamath.config.svg2
@@ -52,7 +245,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
          return replace(
              _svg_root_to_vector(root),
              axis_height=axis_height,
-@@ -301,6 +313,36 @@
+@@ -301,6 +478,36 @@
          raise
      except Exception as exc:
          raise PdfFormulaError(f"LaTeX formula cannot be rendered: {_formula_preview(latex)!r}") from exc
@@ -89,21 +282,156 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
  
  
  def _normalize_display_mathml(element: ElementTree.Element, displaystyle: bool = True) -> None:
+@@ -511,5 +718,6 @@
+     "MAX_FORMULA_CHARACTERS",
+     "PdfFormulaError",
+     "draw_inline_formula",
++    "split_formula_latex",
+     "split_formula_tag",
+ ]
+diff --git a/docvortex/render/_internal/pdf/formula_layout.py b/docvortex/render/_internal/pdf/formula_layout.py
+--- a/docvortex/render/_internal/pdf/formula_layout.py
++++ b/docvortex/render/_internal/pdf/formula_layout.py
+@@ -8,7 +8,7 @@
+ from ....schema import RefTextBlock, TextBlock
+ from .diagnostics import report_pdf_diagnostic
+ from .font_plan import BlockFit, PreparedBlock
+-from .formula import DisplayFormulaFlowable
++from .formula import DisplayFormulaFlowable, FormulaRenderer
+ 
+ Rect = tuple[float, float, float, float]
+ _GAP = 2.0
+@@ -60,7 +60,12 @@
+     return (left, top, right, bottom) if bottom > top and right > left else None
+ 
+ 
+-def place_formulas(blocks: list[PreparedBlock], page_width: float, default_font_size: float) -> None:
++def place_formulas(
++    blocks: list[PreparedBlock],
++    page_width: float,
++    default_font_size: float,
++    formula_renderer: FormulaRenderer,
++) -> None:
+     """在同栏安全区内安排所有公式；字号和横向定位不再随整块画布缩放。"""
+     bodies = _body_candidates(blocks)
+     page_font_size = median(body.body_font_size for body in bodies) if bodies else default_font_size
+@@ -73,17 +78,66 @@
+         x0, y0, x1, y1 = item.original_rect
+         left = max(0.0, median(body.original_rect[0] for body in column)) if column else x0
+         right = min(page_width, median(body.original_rect[2] for body in column)) if column else x1
+-        area = _safe_area(item, blocks, left, right) or _safe_area(item, blocks, x0, x1)
+-        if area is None:
++        areas = []
++        for candidate_left, candidate_right in ((left, right), (x0, x1)):
++            area = _safe_area(item, blocks, candidate_left, candidate_right)
++            if area is not None and all(
++                abs(area[0] - existing[0]) > 0.001
++                or abs(area[2] - existing[2]) > 0.001
++                or abs(area[1] - existing[1]) > 0.001
++                or abs(area[3] - existing[3]) > 0.001
++                for existing in areas
++            ):
++                areas.append(area)
++        if not areas:
+             # 输入已经相交或没有安全间距时不扩展原框，同时给调用方明确诊断。
+-            area = item.original_rect
++            areas = [item.original_rect]
+             report_pdf_diagnostic(
+                 "pdf_formula_clearance_unavailable",
+                 f"Using original formula box; {flowable.location}",
+                 item.page_idx,
+             )
+-        left, top, right, bottom = area
+-        flowable.fit_to_box(right - left, font_size=font_size, max_height=bottom - top)
++        best = None
++        best_area = areas[0]
++        line_broken = False
++        for area in areas:
++            area_left, area_top, area_right, area_bottom = area
++            available_width, available_height = area_right - area_left, area_bottom - area_top
++            area_best = flowable.clone()
++            area_best.fit_to_box(available_width, font_size=font_size, max_height=available_height)
++            area_line_broken = False
++            if area_best.effective_font_size < font_size - 0.001:
++                for max_parts, gap_factor in ((2, 0.2), (2, 0.05), (3, 0.2), (3, 0.05), (4, 0.2), (4, 0.05)):
++                    candidate = flowable.with_line_breaks(
++                        formula_renderer,
++                        max_parts=max_parts,
++                        gap_factor=gap_factor,
++                    )
++                    if candidate is None:
++                        continue
++                    candidate.fit_to_box(available_width, font_size=font_size, max_height=available_height)
++                    if candidate.effective_font_size > area_best.effective_font_size + 0.05:
++                        area_best = candidate
++                        area_line_broken = True
++            if best is None or area_best.effective_font_size > best.effective_font_size + 0.001:
++                best, best_area, line_broken = area_best, area, area_line_broken
++        flowable = best
++        left, top, right, bottom = best_area
++        item.flowables = [flowable]
++        if line_broken:
++            report_pdf_diagnostic(
++                "pdf_formula_line_broken",
++                f"Formula reflowed before scaling; {flowable.location}",
++                item.page_idx,
++            )
++        formula_minimum = max(7.0, font_size * 0.88)
++        if flowable.effective_font_size < formula_minimum - 0.001:
++            report_pdf_diagnostic(
++                "pdf_formula_scaled_small",
++                f"Formula reduced to {flowable.effective_font_size:.3f} pt; "
++                f"preferred={font_size:.3f} pt, minimum={formula_minimum:.3f} pt; {flowable.location}",
++                item.page_idx,
++            )
+         draw_top = min(max((y0 + y1 - flowable.height) / 2, top), bottom - flowable.height)
+         item.reference_font_size = item.target_font_size = font_size
+         item.draw_rect = (left, draw_top, right, draw_top + flowable.height)
+diff --git a/docvortex/render/_internal/pdf/inline.py b/docvortex/render/_internal/pdf/inline.py
+--- a/docvortex/render/_internal/pdf/inline.py
++++ b/docvortex/render/_internal/pdf/inline.py
+@@ -273,8 +273,23 @@
+     if isinstance(span, EquationInlineSpan):
+         try:
+             vector = context.formulas.render(span.content, inline=True, font_size=font_size)
+-            if vector.width > max_width > 0:
+-                vector = vector.scaled(max_width / vector.width)
++            soft_width = max_width + min(8.0, max_width * 0.05) if max_width > 0 else max_width
++            if vector.width > soft_width > 0:
++                scale = soft_width / vector.width
++                report_pdf_diagnostic(
++                    "pdf_inline_formula_scaled",
++                    f"Inline formula scaled to {scale:.4f} after using source margin "
++                    f"({context.location(page_idx, block_index, block_type)})",
++                    page_idx,
++                )
++                vector = vector.scaled(scale)
++            elif vector.width > max_width > 0:
++                report_pdf_diagnostic(
++                    "pdf_inline_formula_margin_used",
++                    f"Inline formula retained at full size using {vector.width - max_width:.3f} pt margin "
++                    f"({context.location(page_idx, block_index, block_type)})",
++                    page_idx,
++                )
+             token = context.register_formula(InlineFormulaImage(vector))
+             return (
+                 f'<img src="{token}" width="{vector.width:.3f}" height="{vector.height:.3f}" valign="{-vector.descent:.3f}"/>'
 diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_internal/pdf/original.py
 --- a/docvortex/render/_internal/pdf/original.py
 +++ b/docvortex/render/_internal/pdf/original.py
-@@ -3,8 +3,10 @@
+@@ -3,8 +3,11 @@
  from __future__ import annotations
  
  from io import BytesIO
 +import re
++from statistics import median
  from typing import Iterable
  
 +from reportlab.lib.styles import ParagraphStyle
  from reportlab.platypus import Flowable, Image as ReportLabImage, Paragraph, Table
  
  from ....schema import (
-@@ -18,8 +20,8 @@
+@@ -18,8 +21,8 @@
      ImageBlock,
      ImageBodyBlock,
      ImagePayloadBlock,
@@ -113,7 +441,7 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
      ListBlock,
      MiddleJson,
      PageAuxTextBlock,
-@@ -30,6 +32,7 @@
+@@ -30,6 +33,7 @@
      TextSpan,
      TitleBlockBase,
  )
@@ -121,7 +449,7 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
  from ....document.pdf.layout import LAYOUT_EXTENSION
  from ...contracts import AssetResolver
  from ..common.planner import PlannedBlock
-@@ -46,6 +49,10 @@
+@@ -46,6 +50,10 @@
  
  _CONTAINER_TYPES = (ImageBlock, TableBlock, ChartBlock, CodeBlock, ListBlock, IndexBlock)
  _STANDARD_TABLE_BUILDER = _PdfRenderer._html_tables
@@ -132,7 +460,15 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
  
  
  class OriginalPdfRenderer(_PdfRenderer):
-@@ -76,6 +83,13 @@
+@@ -66,6 +74,7 @@
+             page["page_idx"]: page.get("image_rotations", {}) for page in middle_json.extensions[LAYOUT_EXTENSION]["pages"]
+         }
+         self.current_page_idx = 0
++        self.document_body_font_size = self.styles.body.fontSize
+         self.inline_context.anchors = PdfAnchorRegistry(_original_anchors(middle_json))
+         # 富标题会调整段落墨迹行高；本轮缓存只用于重排路径的普通段落。
+         self.inline_context.cache_paragraphs = False
+@@ -76,6 +85,13 @@
          self.styles.spatial_table.backColor = None
          self.styles.spatial_table.borderWidth = 0
          self.styles.spatial_table.borderPadding = 0
@@ -146,7 +482,202 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
  
      def render(self) -> bytes:
          """逐源页绘制所有块并保留空白页，不消费公共逻辑合并计划。"""
-@@ -193,6 +207,10 @@
+@@ -97,6 +113,8 @@
+                 if item.body_base_font_size is not None:
+                     item.body_font_size = item.body_base_font_size * item.fit.scale
+ 
++        self._apply_document_body_typography(canvas, blocks)
++
+         def measure_title(item, font_size, width):
+             """只测量当前标题，不修改正文的换行结果或重复物化内容。"""
+             scale = font_size / item.base_font_size
+@@ -115,6 +133,15 @@
+             )
+ 
+         plans = plan_font_sizes(blocks)
++        self._apply_document_title_typography(blocks)
++        for plan in plans:
++            members = [
++                item.target_font_size
++                for item in blocks
++                if item.group == plan.group and item.target_font_size is not None
++            ]
++            if members:
++                plan.target_font_size = median(members)
+         by_group = {plan.group: plan for plan in plans}
+         for item in blocks:
+             if item.group is None:
+@@ -166,7 +193,12 @@
+                 }
+             )
+         for page in self.middle_json.pages:
+-            place_formulas(by_page[page.page_idx], self.page_sizes[page.page_idx][0], self.styles.body.fontSize)
++            place_formulas(
++                by_page[page.page_idx],
++                self.page_sizes[page.page_idx][0],
++                self.styles.body.fontSize,
++                self.inline_context.formulas,
++            )
+             place_tables(by_page[page.page_idx], self.page_sizes[page.page_idx][0], canvas)
+             for prepared in self._table_contents.values():
+                 prepared.release_templates()
+@@ -182,6 +214,155 @@
+         record_font_plans(plans)
+         return output.getvalue()
+ 
++    def _apply_document_body_typography(self, canvas: _PdfCanvas, blocks: list[PreparedBlock]) -> None:
++        """统一普通正文的字号；空间不足时先压缩行距，最后才标记局部例外。"""
++        candidates = [
++            item
++            for item in blocks
++            if item.body_base_font_size is not None and item.body_font_size is not None and item.fit is not None
++        ]
++        if not candidates:
++            return
++        weighted: list[tuple[float, int]] = []
++        for item in candidates:
++            try:
++                text = inline_plain_text(item.block.content)
++            except Exception:
++                text = ""
++            weighted.append((float(item.body_font_size or self.styles.body.fontSize), max(1, len(text.strip()))))
++        weighted.sort(key=lambda pair: pair[0])
++        total_weight = sum(weight for _, weight in weighted)
++        accumulator = 0
++        target = weighted[-1][0]
++        for value, weight in weighted:
++            accumulator += weight
++            if accumulator >= total_weight / 2:
++                target = value
++                break
++        target = max(8.5, min(self.styles.body.fontSize, target))
++        self.document_body_font_size = target
++        outliers = 0
++        for item in candidates:
++            base = float(item.body_base_font_size or self.styles.body.fontSize)
++            desired_scale = target / max(base, 0.001)
++            safe_rect = self._body_safe_rect(item, blocks)
++            safe_height = safe_rect[3] - safe_rect[1]
++            measured_width, measured_height, measurements = self._measure(
++                canvas,
++                item.flowables,
++                item.width / desired_scale,
++            )
++            fit = BlockFit(
++                desired_scale,
++                measured_width * desired_scale,
++                measured_height * desired_scale,
++                measurements,
++                target < 6 - 0.001,
++            )
++            if fit.height > item.height + 0.001 and fit.height > 0:
++                compression = max(0.78, item.height / fit.height)
++                if fit.height <= safe_height + 0.001:
++                    compression = 1.0
++                self._compact_paragraph_spacing(item.flowables, compression)
++                measured_width, measured_height, measurements = self._measure(
++                    canvas,
++                    item.flowables,
++                    item.width / desired_scale,
++                )
++                fit = BlockFit(
++                    desired_scale,
++                    measured_width * desired_scale,
++                    measured_height * desired_scale,
++                    measurements,
++                    target < 6 - 0.001,
++                )
++            if fit.height > item.height + 0.001:
++                if fit.height <= safe_height + 0.001:
++                    item.draw_rect = safe_rect
++                else:
++                    fit = self._fit_block(
++                        canvas,
++                        item.flowables,
++                        item.width,
++                        safe_height,
++                        initial_scale=desired_scale,
++                    )
++                    item.draw_rect = safe_rect
++            if fit.height > item.height + 0.001 and fit.height > safe_height + 0.001:
++                fit = self._fit_block(
++                    canvas,
++                    item.flowables,
++                    item.width,
++                    item.height,
++                    initial_scale=desired_scale,
++                )
++                outliers += 1
++                self._diagnostic(
++                    "pdf_body_outlier_scaled",
++                    f"Body outlier required scale={fit.scale:.4f}, document_body={target:.3f} pt",
++                    item.page_idx,
++                    item.block,
++                )
++            item.fit = fit
++            item.body_font_size = target
++        self._diagnostic(
++            "pdf_document_body_typography",
++            f"Body font={target:.3f} pt, blocks={len(candidates)}, extreme_outliers={outliers}",
++            0,
++            candidates[0].block if candidates else None,
++        )
++
++    @staticmethod
++    def _body_safe_rect(item: PreparedBlock, blocks: list[PreparedBlock]) -> tuple[float, float, float, float]:
++        """保留正文栏宽，只向上下的真实空白借用行高，避免 OCR 紧框导致整段缩小。"""
++        x0, y0, x1, y1 = item.original_rect
++        top, bottom = 1.0, item.page_height - 1.0
++        for other in blocks:
++            if other is item:
++                continue
++            bx0, by0, bx1, by1 = other.draw_rect or other.original_rect
++            if min(x1, bx1) <= max(x0, bx0) + 1.0:
++                continue
++            if by1 <= y0 + 0.001:
++                top = max(top, by1 + 1.0)
++            elif by0 >= y1 - 0.001:
++                bottom = min(bottom, by0 - 1.0)
++            elif min(y1, by1) > max(y0, by0) + 1.0:
++                return item.original_rect
++        return (x0, top, x1, bottom) if bottom > top else item.original_rect
++
++    @staticmethod
++    def _compact_paragraph_spacing(flowables: Iterable[Flowable], factor: float) -> None:
++        """优先压缩行距和段后空白，不改变字号。"""
++        bounded = max(0.78, min(1.0, factor))
++        for paragraph in _paragraphs(flowables):
++            style = paragraph.style.clone(paragraph.style.name + " compact")
++            style.leading = max(style.fontSize * 1.05, style.leading * bounded)
++            style.spaceBefore *= bounded
++            style.spaceAfter *= bounded
++            paragraph.style = style
++
++    @staticmethod
++    def _apply_document_title_typography(blocks: list[PreparedBlock]) -> None:
++        """按文档正文基准统一段落标题比例；文档封面标题仍按原布局适配。"""
++        body_size = next(
++            (
++                float(item.body_font_size)
++                for item in blocks
++                if item.body_font_size is not None and item.body_base_font_size is not None
++            ),
++            10.5,
++        )
++        ratios = {2: 1.35, 3: 1.25, 4: 1.18, 5: 1.12, 6: 1.08}
++        for item in blocks:
++            if not item.group or not item.group.startswith("paragraph_title:"):
++                continue
++            try:
++                level = int(item.group.rsplit("=", 1)[1])
++            except (IndexError, ValueError):
++                continue
++            item.target_font_size = round(body_size * ratios.get(level, 1.08) * 10) / 10
++
+     def _prepare_block(
+         self,
+         block: BlockBase,
+@@ -193,6 +374,10 @@
      ) -> list[PreparedBlock]:
          """物化有独立原框的叶子；缺子框的组合整体准备且不参与字号统计。"""
          if isinstance(block, _CONTAINER_TYPES):
@@ -157,7 +688,7 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
              if all(child.bbox is not None for child in block.content):
                  prepared = []
                  for child in block.content:
-@@ -231,13 +249,66 @@
+@@ -231,13 +416,66 @@
                  item.body_base_font_size = min(sizes)
          return [item]
  
@@ -225,7 +756,7 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
          if isinstance(block, TableBodyBlock):
              return [self._structured_table(block, page_idx)]
          if isinstance(block, (ImageBodyBlock, ChartBodyBlock)):
-@@ -512,6 +583,41 @@
+@@ -512,6 +750,41 @@
              pending.extend(reversed(block.content))
  
  
@@ -267,3 +798,20 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
  class _RegionImage(Flowable):
      """保留既有转正素材，通过 Canvas 变换恢复源页方向，避免再次编码图片。"""
  
+diff --git a/docvortex/render/_internal/pdf/renderer.py b/docvortex/render/_internal/pdf/renderer.py
+--- a/docvortex/render/_internal/pdf/renderer.py
++++ b/docvortex/render/_internal/pdf/renderer.py
+@@ -336,7 +336,12 @@
+                     tag_latex = rf"\mathrm{{({tag})}}" if re.fullmatch(r"[\w .,:+\-/]+", tag) else f"({tag})"
+                     tag_vector = self.inline_context.formulas.render(tag_latex, inline=True, font_size=font_size)
+                 flowable = DisplayFormulaFlowable(
+-                    vector, tag_vector, font_size=font_size, location=self._location(page_idx, block), page_index=page_idx
++                    vector,
++                    tag_vector,
++                    font_size=font_size,
++                    location=self._location(page_idx, block),
++                    page_index=page_idx,
++                    latex=formula or content,
+                 )
+                 flowable.spaceBefore = 5
+                 flowable.spaceAfter = 7

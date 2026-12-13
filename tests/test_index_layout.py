@@ -11,6 +11,7 @@ if importlib.util.find_spec("mineru") is None:
     raise unittest.SkipTest("MinerU and DocVortex must be installed for this integration test")
 
 from docvortex.render._internal.pdf.original import _infer_index_level
+from docvortex.render._internal.pdf.formula import split_formula_latex
 from mineru.kit.gradio.artifacts import normalize_pdf_page_geometry
 from mineru.types import MiddleJson
 from mineru.render import PdfLayout, PdfRenderOptions, RenderFormat, render
@@ -35,7 +36,7 @@ class IndexLayoutTests(unittest.TestCase):
             (2, False),
         )
 
-    def test_large_page_scales_uniformly_and_a4_is_unchanged(self) -> None:
+    def test_page_geometry_normalizes_without_changing_aspect_ratio(self) -> None:
         payload = {
             "schema": "docvortex.middle",
             "schema_version": "2.0",
@@ -46,10 +47,15 @@ class IndexLayoutTests(unittest.TestCase):
                     "pages": [
                         {"page_idx": 0, "width_pt": 595.0, "height_pt": 842.0},
                         {"page_idx": 1, "width_pt": 1390.5, "height_pt": 2134.5},
+                        {"page_idx": 2, "width_pt": 288.0, "height_pt": 432.0},
                     ],
                 }
             },
-            "pages": [{"page_idx": 0, "blocks": []}, {"page_idx": 1, "blocks": []}],
+            "pages": [
+                {"page_idx": 0, "blocks": []},
+                {"page_idx": 1, "blocks": []},
+                {"page_idx": 2, "blocks": []},
+            ],
             "is_full_document": True,
         }
         document = MiddleJson.model_validate(payload)
@@ -57,6 +63,13 @@ class IndexLayoutTests(unittest.TestCase):
         pages = document.extensions["docvortex_layout"]["pages"]
         self.assertEqual((pages[0]["width_pt"], pages[0]["height_pt"]), (595.0, 842.0))
         self.assertAlmostEqual(pages[1]["width_pt"] / pages[1]["height_pt"], 1390.5 / 2134.5, places=7)
+        self.assertGreaterEqual(min(pages[2]["width_pt"], pages[2]["height_pt"]), 420.0)
+        self.assertAlmostEqual(pages[2]["width_pt"] / pages[2]["height_pt"], 288.0 / 432.0, places=7)
+
+    def test_formula_split_only_uses_top_level_relations(self) -> None:
+        self.assertEqual(split_formula_latex(r"x+y=z"), [r"x+y=", "z"])
+        self.assertEqual(split_formula_latex(r"\frac{a+b}{c}=x"), [r"\frac{a+b}{c}=", "x"])
+        self.assertEqual(split_formula_latex(r"x\in A"), [r"x\in A"])
 
     def test_missing_index_child_boxes_render(self) -> None:
         entries = [

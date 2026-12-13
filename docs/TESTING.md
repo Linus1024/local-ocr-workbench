@@ -29,6 +29,9 @@ Run these commands from a directory containing clean `mineru/` and
 The integration tests are skipped automatically when MinerU dependencies are not
 installed.
 
+PDF layout regression coverage includes uniform small-page upscaling, body-font
+normalization, directory indentation, and top-level formula line-break selection.
+
 ## Manual GPU verification
 
 ```powershell

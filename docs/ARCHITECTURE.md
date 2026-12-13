@@ -55,7 +55,12 @@ service and persists the resulting artifacts.
 
 1. MinerU provides normalized block bounding boxes and page geometry.
 2. Source pages with an edge over 1200 pt are scaled uniformly.
-3. Normal pages keep their original dimensions.
+3. Pages whose short edge is below 420 pt are upscaled uniformly so ordinary
+   10.5 pt body styles do not collapse to unreadable 5–6 pt text.
 4. Missing directory child boxes are inferred from numbering levels.
-5. PDF source documents are rendered with `PdfLayout.ORIGINAL`.
-6. Semantic reflow is never selected silently.
+5. Ordinary body blocks share one document-level font size. Vertical OCR
+   bounding boxes may borrow nearby safe whitespace before spacing is compacted.
+6. Display formulas first try safe-area expansion, then 2–4 row reflow, then
+   uniform scaling as the last resort.
+7. PDF source documents are rendered with `PdfLayout.ORIGINAL`.
+8. Semantic reflow is never selected silently.

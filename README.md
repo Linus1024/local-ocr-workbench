@@ -20,6 +20,7 @@ OCR output.
 - Image OCR viewer with a selectable text layer and text sidebar
 - Layout-preserving PDF export from OCR structure
 - Source-page aspect-ratio preservation without forced A4 conversion
+- Document-wide body typography with formula-aware line breaking before scaling
 - Directory hierarchy recovery for OCR index blocks without child bounding boxes
 - Embedded CJK formula font fallback
 

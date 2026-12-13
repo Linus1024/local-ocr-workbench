@@ -179,7 +179,7 @@ diff --git a/mineru/kit/gradio/artifacts.py b/mineru/kit/gradio/artifacts.py
      elif download_format == "pdf":
 -        target = artifacts.downloads_dir / f"{artifacts.stem}_rendered.pdf"
 +        # 使用带版本语义的新文件名，避免误用旧版按扫描页面比例生成的 PDF。
-+        target = artifacts.downloads_dir / f"{artifacts.stem}_clear_layout_v3.pdf"
++        target = artifacts.downloads_dir / f"{artifacts.stem}_clear_layout_v4.pdf"
          _ensure_path_inside(artifacts.root, target)
 +        normalize_pdf_page_geometry(middle_json)
          value = cast(
@@ -193,17 +193,18 @@ diff --git a/mineru/kit/gradio/artifacts.py b/mineru/kit/gradio/artifacts.py
                  ),
              ),
          )
-@@ -455,6 +459,32 @@
+@@ -455,6 +459,40 @@
      _ensure_path_inside(artifacts.root, target)
      artifacts.generated_downloads[download_format] = target
      return str(target)
 +
 +
 +def normalize_pdf_page_geometry(middle_json: MiddleJson) -> None:
-+    """仅收缩异常巨大的扫描页面，并始终对宽高使用同一个缩放系数。"""
++    """统一扫描页的视觉尺寸，并始终对宽高使用同一个缩放系数。"""
 +    max_width = 900.0
 +    max_height = 650.0
 +    large_scan_edge = 1200.0
++    minimum_short_edge = 420.0
 +    layout = middle_json.extensions.get("docvortex_layout")
 +    if not isinstance(layout, dict) or not isinstance(layout.get("pages"), list):
 +        return
@@ -218,20 +219,27 @@ diff --git a/mineru/kit/gradio/artifacts.py b/mineru/kit/gradio/artifacts.py
 +        height_pt = float(page.get("height_pt") or 0)
 +        if width_pt <= 0 or height_pt <= 0:
 +            continue
-+        if max(width_pt, height_pt) <= large_scan_edge:
-+            continue
-+        scale = min(1.0, max_height / height_pt, max_width / width_pt)
-+        page["width_pt"] = width_pt * scale
-+        page["height_pt"] = height_pt * scale
++        if max(width_pt, height_pt) > large_scan_edge:
++            scale = min(1.0, max_height / height_pt, max_width / width_pt)
++            width_pt *= scale
++            height_pt *= scale
++        # 很小的源页会让正常 10.5 pt 正文只能缩到 6 pt 左右。
++        # 等比放大整页及全部归一化坐标，保持原书宽高比和相对位置不变。
++        if min(width_pt, height_pt) < minimum_short_edge:
++            upscale = minimum_short_edge / min(width_pt, height_pt)
++            width_pt *= upscale
++            height_pt *= upscale
++        page["width_pt"] = width_pt
++        page["height_pt"] = height_pt
  
  
  def _prepare_origin_pdf(
-@@ -654,7 +684,7 @@
+@@ -654,7 +692,7 @@
          "docx": f"{artifacts.stem}.docx",
          "latex": f"{artifacts.stem}_latex.zip",
          "epub": f"{artifacts.stem}.epub",
 -        "pdf": f"{artifacts.stem}_rendered.pdf",
-+        "pdf": f"{artifacts.stem}_clear_layout_v3.pdf",
++        "pdf": f"{artifacts.stem}_clear_layout_v4.pdf",
      }
      name = names.get(format_name)
      return artifacts.downloads_dir / name if name is not None else None
