@@ -31,6 +31,8 @@ installed.
 
 PDF layout regression coverage includes uniform small-page upscaling, body-font
 normalization, directory indentation, and top-level formula line-break selection.
+It also checks explicit newline preservation and rejects splits inside grouping
+delimiters or unbalanced orphan line breaks.
 
 ## Manual GPU verification
 

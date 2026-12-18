@@ -21,6 +21,7 @@ OCR output.
 - Layout-preserving PDF export from OCR structure
 - Source-page aspect-ratio preservation without forced A4 conversion
 - Document-wide body typography with formula-aware line breaking before scaling
+- Explicit OCR line-break preservation in original-layout text blocks
 - Directory hierarchy recovery for OCR index blocks without child bounding boxes
 - Embedded CJK formula font fallback
 

@@ -977,7 +977,7 @@ def render_task_pdf(task: dict[str, Any], *, page_limit: int | None = None) -> P
     downloads = root / "downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     suffix = f"_smoke_{page_limit}" if page_limit else ""
-    target = downloads / f"task_{task['job_id'][-8:]}_clear_layout_v4{suffix}.pdf"
+    target = downloads / f"task_{task['job_id'][-8:]}_clear_layout_v5{suffix}.pdf"
     if target.is_file() and target.stat().st_size > 0:
         return target
 

@@ -34,7 +34,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
          self._available_width = formula.width
          self._formula_scale = 1.0
          self._tag_scale = 1.0
-@@ -122,6 +127,46 @@
+@@ -122,6 +127,60 @@
          self.height = formula.height
          self.formula_rect = (0.0, 0.0, formula.width, formula.height)
          self.tag_rect: tuple[float, float, float, float] | None = None
@@ -63,12 +63,26 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
 +        """按需把顶层运算符分段并叠成多行，保留同一个公式编号。"""
 +        if not self.latex:
 +            return None
-+        parts = split_formula_latex(self.latex, max_parts=max_parts)
-+        if len(parts) < 2:
-+            return None
-+        try:
-+            vectors = tuple(renderer.render(part, inline=False, font_size=self.font_size) for part in parts)
-+        except PdfFormulaError:
++        vectors: tuple[FormulaVector, ...] | None = None
++        seen_parts: list[list[str]] = []
++        for prefer_relations in (True, False):
++            parts = split_formula_latex(self.latex, max_parts=max_parts, prefer_relations=prefer_relations)
++            if len(parts) < 2 or parts in seen_parts:
++                continue
++            seen_parts.append(parts)
++            try:
++                candidate_vectors = tuple(
++                    renderer.render(part, inline=False, font_size=self.font_size) for part in parts
++                )
++            except PdfFormulaError:
++                continue
++            widths = [vector.width for vector in candidate_vectors]
++            ratio = min(widths) / max(max(widths), 0.001)
++            minimum_ratio = 0.55 if len(candidate_vectors) == 2 else 0.3
++            if ratio >= minimum_ratio:
++                vectors = candidate_vectors
++                break
++        if vectors is None:
 +            return None
 +        stacked = _stack_formula_vectors(vectors, gap=max(0.5, self.font_size * gap_factor))
 +        template = self.clone()
@@ -81,7 +95,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
  
      @property
      def effective_font_size(self) -> float:
-@@ -258,6 +303,129 @@
+@@ -258,6 +317,169 @@
      return content, None
  
  
@@ -101,12 +115,17 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
 +_CONTROL_WORD_RE = re.compile(r"\\([A-Za-z]+)")
 +
 +
-+def split_formula_latex(latex: str, *, max_parts: int = 4) -> list[str]:
++def split_formula_latex(
++    latex: str,
++    *,
++    max_parts: int = 4,
++    prefer_relations: bool = True,
++) -> list[str]:
 +    """只在顶层关系符或加减符处断行，跳过分组、命令和环境内部。"""
 +    if max_parts < 2 or not latex.strip():
 +        return [latex]
 +    relations, additives = _top_level_formula_operators(latex)
-+    spans = relations or additives
++    spans = relations or additives if prefer_relations else additives
 +    if not spans:
 +        return [latex]
 +    cut_positions = [end if kind == "relation" else start for start, end, kind in spans]
@@ -136,6 +155,9 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
 +    relations: list[tuple[int, int, str]] = []
 +    additives: list[tuple[int, int, str]] = []
 +    brace_depth = 0
++    parenthesis_depth = 0
++    bracket_depth = 0
++    left_right_depth = 0
 +    environment_depth = 0
 +    index = 0
 +    while index < len(latex):
@@ -148,6 +170,22 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
 +            brace_depth = max(0, brace_depth - 1)
 +            index += 1
 +            continue
++        if character == "(":
++            parenthesis_depth += 1
++            index += 1
++            continue
++        if character == ")":
++            parenthesis_depth = max(0, parenthesis_depth - 1)
++            index += 1
++            continue
++        if character == "[":
++            bracket_depth += 1
++            index += 1
++            continue
++        if character == "]":
++            bracket_depth = max(0, bracket_depth - 1)
++            index += 1
++            continue
 +        if character == "\\":
 +            match = _CONTROL_WORD_RE.match(latex, index)
 +            if match is None:
@@ -158,14 +196,30 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
 +                environment_depth += 1
 +            elif command == "end":
 +                environment_depth = max(0, environment_depth - 1)
-+            if brace_depth == 0 and environment_depth == 0:
++            elif command == "left":
++                left_right_depth += 1
++            elif command == "right":
++                left_right_depth = max(0, left_right_depth - 1)
++            if (
++                brace_depth == 0
++                and parenthesis_depth == 0
++                and bracket_depth == 0
++                and left_right_depth == 0
++                and environment_depth == 0
++            ):
 +                if command in _RELATION_COMMANDS:
 +                    relations.append((index, match.end(), "relation"))
 +                elif command in _ADDITIVE_COMMANDS:
 +                    additives.append((index, match.end(), "additive"))
 +            index = match.end()
 +            continue
-+        if brace_depth == 0 and environment_depth == 0:
++        if (
++            brace_depth == 0
++            and parenthesis_depth == 0
++            and bracket_depth == 0
++            and left_right_depth == 0
++            and environment_depth == 0
++        ):
 +            if character in "=<>":
 +                relations.append((index, index + 1, "relation"))
 +            elif character in "+-" and _is_binary_operator(latex, index):
@@ -211,7 +265,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
  def draw_inline_formula(
      canvas: Any,
      image: InlineFormulaImage,
-@@ -278,20 +446,29 @@
+@@ -278,20 +500,29 @@
      try:
          with _ZIAMATH_LOCK:
              previous_svg2 = ziamath.config.svg2
@@ -245,7 +299,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
          return replace(
              _svg_root_to_vector(root),
              axis_height=axis_height,
-@@ -301,6 +478,36 @@
+@@ -301,6 +532,36 @@
          raise
      except Exception as exc:
          raise PdfFormulaError(f"LaTeX formula cannot be rendered: {_formula_preview(latex)!r}") from exc
@@ -282,7 +336,7 @@ diff --git a/docvortex/render/_internal/pdf/formula.py b/docvortex/render/_inter
  
  
  def _normalize_display_mathml(element: ElementTree.Element, displaystyle: bool = True) -> None:
-@@ -511,5 +718,6 @@
+@@ -511,5 +772,6 @@
      "MAX_FORMULA_CHARACTERS",
      "PdfFormulaError",
      "draw_inline_formula",
@@ -315,14 +369,19 @@ diff --git a/docvortex/render/_internal/pdf/formula_layout.py b/docvortex/render
      """在同栏安全区内安排所有公式；字号和横向定位不再随整块画布缩放。"""
      bodies = _body_candidates(blocks)
      page_font_size = median(body.body_font_size for body in bodies) if bodies else default_font_size
-@@ -73,17 +78,66 @@
+@@ -73,17 +78,76 @@
          x0, y0, x1, y1 = item.original_rect
          left = max(0.0, median(body.original_rect[0] for body in column)) if column else x0
          right = min(page_width, median(body.original_rect[2] for body in column)) if column else x1
 -        area = _safe_area(item, blocks, left, right) or _safe_area(item, blocks, x0, x1)
 -        if area is None:
 +        areas = []
-+        for candidate_left, candidate_right in ((left, right), (x0, x1)):
++        for candidate_left, candidate_right in (
++            (left, right),
++            (x0, x1),
++            (x0, page_width),
++            (0.0, x1),
++        ):
 +            area = _safe_area(item, blocks, candidate_left, candidate_right)
 +            if area is not None and all(
 +                abs(area[0] - existing[0]) > 0.001
@@ -346,13 +405,16 @@ diff --git a/docvortex/render/_internal/pdf/formula_layout.py b/docvortex/render
 +        best = None
 +        best_area = areas[0]
 +        line_broken = False
++        best_score = (-1.0, -1)
 +        for area in areas:
 +            area_left, area_top, area_right, area_bottom = area
 +            available_width, available_height = area_right - area_left, area_bottom - area_top
 +            area_best = flowable.clone()
 +            area_best.fit_to_box(available_width, font_size=font_size, max_height=available_height)
 +            area_line_broken = False
-+            if area_best.effective_font_size < font_size - 0.001:
++            # 若单行只差不到 10% 的目标字号，优先保持一行，避免 g(x)= 这类
++            # 短左端被机械拆成孤立的“左端 + 右端”两行。
++            if area_best.effective_font_size < font_size * 0.9 - 0.001:
 +                for max_parts, gap_factor in ((2, 0.2), (2, 0.05), (3, 0.2), (3, 0.05), (4, 0.2), (4, 0.05)):
 +                    candidate = flowable.with_line_breaks(
 +                        formula_renderer,
@@ -365,8 +427,10 @@ diff --git a/docvortex/render/_internal/pdf/formula_layout.py b/docvortex/render
 +                    if candidate.effective_font_size > area_best.effective_font_size + 0.05:
 +                        area_best = candidate
 +                        area_line_broken = True
-+            if best is None or area_best.effective_font_size > best.effective_font_size + 0.001:
++            area_score = (round(area_best.effective_font_size, 3), 0 if area_line_broken else 1)
++            if area_score > best_score:
 +                best, best_area, line_broken = area_best, area, area_line_broken
++                best_score = area_score
 +        flowable = best
 +        left, top, right, bottom = best_area
 +        item.flowables = [flowable]
@@ -688,7 +752,7 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
              if all(child.bbox is not None for child in block.content):
                  prepared = []
                  for child in block.content:
-@@ -231,13 +416,66 @@
+@@ -231,13 +416,80 @@
                  item.body_base_font_size = min(sizes)
          return [item]
  
@@ -753,10 +817,24 @@ diff --git a/docvortex/render/_internal/pdf/original.py b/docvortex/render/_inte
                  spans = [HyperlinkSpan(type="hyperlink", url=f"#{block.anchor}", content=_flatten_non_link_spans(spans))]
 -            return [self._paragraph(spans, self.styles.body, page_idx, block)]
 +            return [self._paragraph(spans, self.index_entry_style, page_idx, block)]
++        if isinstance(block, (TextBlock, RefTextBlock)) and not index_entry:
++            # OCR 会把多个独立题目、选项和性质条目放进同一个 text 块，并用 \n 分隔。
++            # 原布局需要保留这些语义换行，不能像通用重排那样全部合并成连续段落。
++            anchor = visible_block_anchor(block) if isinstance(block, TextBlock) else None
++            return [
++                self._paragraph(
++                    block.content,
++                    self.styles.body,
++                    page_idx,
++                    block,
++                    anchor=anchor,
++                    preserve_newlines=True,
++                )
++            ]
          if isinstance(block, TableBodyBlock):
              return [self._structured_table(block, page_idx)]
          if isinstance(block, (ImageBodyBlock, ChartBodyBlock)):
-@@ -512,6 +750,41 @@
+@@ -512,6 +764,41 @@
              pending.extend(reversed(block.content))
  
  

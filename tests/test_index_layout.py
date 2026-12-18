@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,9 @@ if importlib.util.find_spec("mineru") is None:
     raise unittest.SkipTest("MinerU and DocVortex must be installed for this integration test")
 
 from docvortex.render._internal.pdf.original import _infer_index_level
-from docvortex.render._internal.pdf.formula import split_formula_latex
+from docvortex.render._internal.pdf.original import OriginalPdfRenderer
+from docvortex.render._internal.pdf.renderer import _PdfCanvas
+from docvortex.render._internal.pdf.formula import DisplayFormulaFlowable, FormulaRenderer, split_formula_latex
 from mineru.kit.gradio.artifacts import normalize_pdf_page_geometry
 from mineru.types import MiddleJson
 from mineru.render import PdfLayout, PdfRenderOptions, RenderFormat, render
@@ -70,6 +73,53 @@ class IndexLayoutTests(unittest.TestCase):
         self.assertEqual(split_formula_latex(r"x+y=z"), [r"x+y=", "z"])
         self.assertEqual(split_formula_latex(r"\frac{a+b}{c}=x"), [r"\frac{a+b}{c}=", "x"])
         self.assertEqual(split_formula_latex(r"x\in A"), [r"x\in A"])
+
+    def test_formula_does_not_split_inside_parentheses_or_leave_an_orphan_lhs(self) -> None:
+        formula = r"g(x)=\ln(x+\sqrt{x^{2}+a^{2}})"
+        self.assertEqual(split_formula_latex(formula, prefer_relations=False), [formula])
+
+        renderer = FormulaRenderer()
+        vector = renderer.render(formula, inline=False, font_size=10.5)
+        flowable = DisplayFormulaFlowable(vector, latex=formula)
+        self.assertIsNone(flowable.with_line_breaks(renderer, max_parts=2))
+
+    def test_original_layout_preserves_explicit_text_newlines(self) -> None:
+        payload = {
+            "schema": "docvortex.middle",
+            "schema_version": "2.0",
+            "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.0.12"}},
+            "extensions": {
+                "docvortex_layout": {
+                    "version": 1,
+                    "pages": [{"page_idx": 0, "width_pt": 400.0, "height_pt": 500.0}],
+                }
+            },
+            "pages": [
+                {
+                    "page_idx": 0,
+                    "blocks": [
+                        {
+                            "type": "text",
+                            "index": 0,
+                            "bbox": [0.1, 0.1, 0.9, 0.3],
+                            "content": [{"type": "text", "content": "first line\nsecond line"}],
+                        }
+                    ],
+                }
+            ],
+            "is_full_document": True,
+        }
+        document = MiddleJson.model_validate(payload)
+        renderer = OriginalPdfRenderer(
+            document,
+            asset_resolver=None,
+            document_title="newline regression",
+            page_sizes={0: (400.0, 500.0)},
+        )
+        flowable = renderer._block_flowables(document.pages[0].blocks[0], 0)[0]
+        canvas = _PdfCanvas(BytesIO(), document_title="newline regression")
+        flowable.wrapOn(canvas, 320.0, 1000.0)
+        self.assertEqual(len(flowable.blPara.lines), 2)
 
     def test_missing_index_child_boxes_render(self) -> None:
         entries = [

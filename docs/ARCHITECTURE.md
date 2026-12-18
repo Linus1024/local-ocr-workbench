@@ -60,7 +60,10 @@ service and persists the resulting artifacts.
 4. Missing directory child boxes are inferred from numbering levels.
 5. Ordinary body blocks share one document-level font size. Vertical OCR
    bounding boxes may borrow nearby safe whitespace before spacing is compacted.
-6. Display formulas first try safe-area expansion, then 2–4 row reflow, then
-   uniform scaling as the last resort.
-7. PDF source documents are rendered with `PdfLayout.ORIGINAL`.
-8. Semantic reflow is never selected silently.
+6. Explicit line breaks inside OCR text blocks are preserved in original-layout
+   mode so numbered questions, options, and property lists do not collapse.
+7. Display formulas first try column, source-box, and page-margin safe areas,
+   then balanced 2–4 row reflow outside grouping delimiters, then uniform
+   scaling as the last resort.
+8. PDF source documents are rendered with `PdfLayout.ORIGINAL`.
+9. Semantic reflow is never selected silently.
