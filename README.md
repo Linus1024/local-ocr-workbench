@@ -1,5 +1,7 @@
 # Local OCR Workbench for MinerU
 
+English | [简体中文](README.zh-CN.md)
+
 Windows-first local OCR workspace built on **MinerU 4.0.12**. It adds persistent
 task management, result recovery, source/OCR comparison, image text selection,
 and layout-preserving PDF export.
@@ -53,7 +55,7 @@ The pinned runtime targets:
 ## Install
 
 ```powershell
-git clone <repository-url>
+git clone https://github.com/Linus1024/local-ocr-workbench.git
 cd local-ocr-workbench
 .\scripts\install.ps1
 ```
@@ -113,9 +115,11 @@ task-center/       Persistent FastAPI task center and frontend
 scripts/           Install, patch, start, stop, and maintenance scripts
 patches/           Reviewable patches against MinerU and DocVortex
 assets/fonts/      Local CJK formula fallback and font license notice
-config/            Configuration template
+config/            Configuration templates and NVIDIA/AMD hardware profiles
+requirements.*     Pinned NVIDIA and AMD dependency locks
 tests/             Dependency-light regression tests and synthetic PDF fixture
 docs/              Architecture, testing, and troubleshooting notes
+CHANGELOG.md       Version history
 ```
 
 ## Privacy and Security
