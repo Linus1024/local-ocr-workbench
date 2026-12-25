@@ -1,0 +1,20 @@
+{
+  "id": "amd-windows",
+  "display_name": "AMD Windows (DirectML + Vulkan)",
+  "vendor": "amd",
+  "requirements": "requirements.amd-windows.lock.txt",
+  "torch_index_url": null,
+  "small_backend": "onnx",
+  "vlm_engine": "llama-cpp",
+  "model_repos": [
+    "MinerU-4_models_onnx",
+    "MinerU2.5-Pro-2605-1.2B-GGUF"
+  ],
+  "env": {
+    "MINERU_MODEL_SMALL_BACKEND": "onnx",
+    "MINERU_MODEL_VLM_ENGINE": "llama-cpp",
+    "MINERU_ONNX_PROVIDER": "dml",
+    "MINERU_TABLE_DEVICE": "dml",
+    "MINERU_LLAMA_GPU_LAYERS": "99"
+  }
+}

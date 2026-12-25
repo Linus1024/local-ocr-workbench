@@ -1,26 +1,65 @@
 param(
+    [ValidateSet('auto', 'nvidia-cuda', 'amd-windows')]
+    [string]$Hardware = 'auto',
     [switch]$SkipModels,
     [string]$ModelSource = 'modelscope',
-    [string]$TorchIndexUrl = 'https://download.pytorch.org/whl/cu128'
+    [string]$TorchIndexUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$requirements = Join-Path $root 'requirements.lock.txt'
-$venvPython = Join-Path $root '.venv\Scripts\python.exe'
+. (Join-Path $PSScriptRoot 'hardware-profile.ps1')
+
 $runtimeRoot = Join-Path $root 'runtime\python'
 $mineruHome = Join-Path $root 'data\mineru-home'
 $configPath = Join-Path $mineruHome 'config.yaml'
 $modelDir = Join-Path $mineruHome 'models'
-$venvConfig = Join-Path $root '.venv\pyvenv.cfg'
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
-foreach ($directory in @($runtimeRoot, $mineruHome, $modelDir, (Join-Path $root 'data\temp'))) {
+function Test-ProjectServiceRunning {
+    foreach ($name in @('mineru.pid', 'task-center.pid')) {
+        $pidPath = Join-Path $root "run\$name"
+        if (-not (Test-Path -LiteralPath $pidPath)) {
+            continue
+        }
+        $trackedId = 0
+        [void][int]::TryParse((Get-Content -LiteralPath $pidPath -Raw -ErrorAction SilentlyContinue).Trim(), [ref]$trackedId)
+        if ($trackedId -le 0) {
+            continue
+        }
+        $process = Get-Process -Id $trackedId -ErrorAction SilentlyContinue
+        if ($process) {
+            try {
+                if ($process.Path -and $process.Path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'MinerU or the task center is currently running. Run 停止 MinerU.cmd (or .\scripts\stop.ps1) before changing hardware profiles.'
+                }
+            }
+            catch [System.UnauthorizedAccessException] {
+                # Cannot verify process ownership; leave it untouched.
+            }
+        }
+    }
+}
+
+function Remove-ProjectDirectory {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+    $resolvedRoot = (Resolve-Path -LiteralPath $root).Path
+    $resolvedPath = (Resolve-Path -LiteralPath $Path).Path
+    if (-not $resolvedPath.StartsWith($resolvedRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove a directory outside the project: $resolvedPath"
+    }
+    Remove-Item -LiteralPath $resolvedPath -Recurse -Force
+}
+
+foreach ($directory in @($runtimeRoot, $mineruHome, $modelDir, (Join-Path $root 'data\temp'), (Join-Path $root 'data\cache'))) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
-if (-not (Test-Path -LiteralPath $requirements)) {
-    throw "Dependency lock file not found: $requirements"
-}
+
+Test-ProjectServiceRunning
 
 $uvCommand = Get-Command uv -ErrorAction SilentlyContinue
 $uv = if ($uvCommand) { $uvCommand.Source } else { $null }
@@ -60,65 +99,192 @@ if (-not $runtimePython) {
 if (-not $runtimePython) {
     throw "Python runtime installation was not found under: $runtimeRoot"
 }
+$runtimePythonExe = Join-Path $runtimePython.FullName 'python.exe'
 
-if (-not (Test-Path -LiteralPath $venvPython)) {
-    & $uv venv --python (Join-Path $runtimePython.FullName 'python.exe') (Join-Path $root '.venv')
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to create .venv.'
+$profileId = Resolve-ProjectHardwareProfileId -Root $root -Requested $Hardware -PythonPath $runtimePythonExe
+$profile = Import-ProjectHardwareProfile -Root $root -ProfileId $profileId
+$gpus = @(Get-ActiveGpuInfo -Root $root -PythonPath $runtimePythonExe)
+$matchingGpus = @(Assert-ProfileMatchesDetectedHardware -Profile $profile -Gpus $gpus)
+
+$requirementsPath = Join-Path $root $profile.requirements
+if (-not (Test-Path -LiteralPath $requirementsPath)) {
+    throw "Dependency lock file not found: $requirementsPath"
+}
+
+if ($profileId -eq 'amd-windows') {
+    try {
+        $probeOutput = & $runtimePythonExe -X utf8 (Join-Path $PSScriptRoot 'hardware_probe.py') --require-vendor amd --json
+        if ($LASTEXITCODE -ne 0) {
+            throw 'AMD Vulkan device enumeration failed.'
+        }
+    }
+    catch {
+        throw "AMD profile requires a working Vulkan driver and an AMD GPU. Check the AMD Adrenalin driver. Details: $($_.Exception.Message)"
     }
 }
 
-$runtimeHome = $runtimePython.FullName
-$venvLines = Get-Content -LiteralPath $venvConfig -Encoding UTF8
-$updatedLines = foreach ($line in $venvLines) {
-    if ($line -match '^home\s*=') { "home = $runtimeHome" } else { $line }
-}
-$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-[System.IO.File]::WriteAllLines($venvConfig, $updatedLines, $utf8NoBom)
+$candidateName = ".venv.next-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$candidateVenv = Join-Path $root $candidateName
+$candidateConfig = Join-Path $mineruHome "config.$candidateName.yaml"
+$swapped = $false
+$backupVenv = Join-Path $root ".venv.previous-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 
-& $uv pip install --python $venvPython -r $requirements --extra-index-url $TorchIndexUrl
-if ($LASTEXITCODE -ne 0) {
-    throw 'Dependency installation failed.'
-}
+try {
+    & $uv venv --python $runtimePythonExe $candidateVenv
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to create temporary virtual environment.'
+    }
 
-& (Join-Path $PSScriptRoot 'apply-patches.ps1')
-if ($LASTEXITCODE -ne 0) {
-    throw 'Upstream patch application failed.'
-}
+    $candidatePython = Join-Path $candidateVenv 'Scripts\python.exe'
+    $candidateVenvConfig = Join-Path $candidateVenv 'pyvenv.cfg'
+    $expectedHome = "home = $($runtimePython.FullName)"
+    $updatedLines = foreach ($line in (Get-Content -LiteralPath $candidateVenvConfig -Encoding UTF8)) {
+        if ($line -match '^home\s*=') { $expectedHome } else { $line }
+    }
+    [System.IO.File]::WriteAllLines($candidateVenvConfig, $updatedLines, $utf8NoBom)
 
-$mineruHomeForYaml = $mineruHome.Replace('\', '/')
-$configText = @"
+    if ($profileId -eq 'amd-windows') {
+        # The AMD lock is a complete transitive freeze and provides onnxruntime
+        # through onnxruntime-directml. --no-deps prevents MinerU metadata from
+        # pulling a conflicting CPU/CUDA onnxruntime distribution.
+        & $uv pip install --python $candidatePython --no-deps -r $requirementsPath
+    }
+    else {
+        $resolvedTorchIndex = if ($TorchIndexUrl) { $TorchIndexUrl } else { [string]$profile.torch_index_url }
+        & $uv pip install --python $candidatePython -r $requirementsPath --extra-index-url $resolvedTorchIndex
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Dependency installation failed for hardware profile '$profileId'."
+    }
+
+    $candidateSitePackages = Join-Path $candidateVenv 'Lib\site-packages'
+    & (Join-Path $PSScriptRoot 'apply-patches.ps1') -SitePackages $candidateSitePackages
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Upstream patch application failed.'
+    }
+
+    & $candidatePython -X utf8 (Join-Path $PSScriptRoot 'verify_runtime.py') --profile $profileId | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "Runtime verification failed for hardware profile '$profileId'."
+    }
+
+    $mineruHomeForYaml = $mineruHome.Replace('\', '/')
+    $configText = @"
 model:
   source: local
   base_dir: '$mineruHomeForYaml/models'
-  small_backend: torch
+  small_backend: $($profile.small_backend)
   vlm:
-    engine: lmdeploy
+    engine: $($profile.vlm_engine)
 "@
-[System.IO.File]::WriteAllText($configPath, $configText + [Environment]::NewLine, $utf8NoBom)
+    [System.IO.File]::WriteAllText($candidateConfig, $configText + [Environment]::NewLine, $utf8NoBom)
 
-$env:MINERU_HOME = $mineruHome
-$env:MINERU_CONFIG = $configPath
-$env:MINERU_MODEL_SOURCE = 'local'
-$env:MINERU_MODEL_SMALL_BACKEND = 'torch'
-$env:MINERU_MODEL_VLM_ENGINE = 'lmdeploy'
-$env:MODELSCOPE_CACHE = Join-Path $root 'data\cache\modelscope'
-$env:HF_HOME = Join-Path $root 'data\cache\huggingface'
-$env:TMPDIR = Join-Path $root 'data\temp'
+    Set-ProjectHardwareEnvironment -Profile $profile -MineruHome $mineruHome -ConfigPath $candidateConfig -TempDir (Join-Path $root 'data\temp') -Root $root
 
-$mineruKit = Join-Path $root '.venv\Scripts\mineru-kit.exe'
-if (-not $SkipModels) {
-    & $mineruKit models download --tier standard --small-backend torch --vlm-engine lmdeploy --source $ModelSource
+    $mineruKit = Join-Path $candidateVenv 'Scripts\mineru-kit.exe'
+    if (-not $SkipModels) {
+        & $mineruKit models download --tier standard --small-backend $profile.small_backend --vlm-engine $profile.vlm_engine --source $ModelSource
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Model download failed.'
+        }
+    }
+
+    & $mineruKit models verify --tier standard --small-backend $profile.small_backend --vlm-engine $profile.vlm_engine
     if ($LASTEXITCODE -ne 0) {
-        throw 'Model download failed.'
+        throw 'Local Standard models are incomplete.'
+    }
+
+    $finalVenv = Join-Path $root '.venv'
+    if (Test-Path -LiteralPath $finalVenv) {
+        Move-Item -LiteralPath $finalVenv -Destination $backupVenv
+    }
+    try {
+        Move-Item -LiteralPath $candidateVenv -Destination $finalVenv
+        $swapped = $true
+    }
+    catch {
+        if ((Test-Path -LiteralPath $backupVenv) -and -not (Test-Path -LiteralPath $finalVenv)) {
+            Move-Item -LiteralPath $backupVenv -Destination $finalVenv
+        }
+        throw
+    }
+
+    # uv console-script launchers on Windows embed the environment path at
+    # install time. Recreate MinerU's launchers in the final .venv, then reapply
+    # the MinerU patch because the reinstall restores the clean package files.
+    $finalPython = Join-Path $finalVenv 'Scripts\python.exe'
+    $mineruRequirement = (Get-Content -LiteralPath $requirementsPath -Encoding UTF8 |
+        Where-Object { $_ -match '^mineru==' } |
+        Select-Object -First 1).Trim()
+    & $uv pip install --python $finalPython --no-deps --reinstall $mineruRequirement
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to recreate final-workspace launchers.'
+    }
+    & (Join-Path $PSScriptRoot 'apply-patches.ps1') -SitePackages (Join-Path $finalVenv 'Lib\site-packages')
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to reapply upstream patches after launcher repair.'
+    }
+    & $finalPython -X utf8 (Join-Path $PSScriptRoot 'verify_runtime.py') --profile $profileId | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "Final runtime verification failed for hardware profile '$profileId'."
+    }
+    $finalMineruKit = Join-Path $finalVenv 'Scripts\mineru-kit.exe'
+    & $finalMineruKit models verify --tier standard --small-backend $profile.small_backend --vlm-engine $profile.vlm_engine
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Final local model verification failed.'
+    }
+
+    if (Test-Path -LiteralPath $configPath) {
+        [System.IO.File]::Copy($candidateConfig, $configPath, $true)
+    }
+    else {
+        Move-Item -LiteralPath $candidateConfig -Destination $configPath
+    }
+
+    $activeProfile = [ordered]@{
+        id = $profileId
+        display_name = [string]$profile.display_name
+        vendor = [string]$profile.vendor
+        requirements = [string]$profile.requirements
+        small_backend = [string]$profile.small_backend
+        vlm_engine = [string]$profile.vlm_engine
+        gpus = @($matchingGpus | ForEach-Object { $_.Name })
+        installed_at = (Get-Date).ToString('o')
+    }
+    $activePath = Join-Path $root 'data\hardware-profile.json'
+    [System.IO.File]::WriteAllText($activePath, ($activeProfile | ConvertTo-Json -Depth 5) + [Environment]::NewLine, $utf8NoBom)
+
+    if (Test-Path -LiteralPath $backupVenv) {
+        Remove-ProjectDirectory -Path $backupVenv
+    }
+}
+catch {
+    if ($swapped) {
+        $activeVenv = Join-Path $root '.venv'
+        if (Test-Path -LiteralPath $backupVenv) {
+            if (Test-Path -LiteralPath $activeVenv) {
+                Remove-ProjectDirectory -Path $activeVenv
+            }
+            Move-Item -LiteralPath $backupVenv -Destination $activeVenv
+            Write-Warning 'Hardware profile activation failed; the previous .venv was restored.'
+        }
+        elseif (Test-Path -LiteralPath $activeVenv) {
+            Remove-ProjectDirectory -Path $activeVenv
+        }
+        $swapped = $false
+    }
+    throw
+}
+finally {
+    if (-not $swapped -and (Test-Path -LiteralPath $candidateVenv)) {
+        Remove-ProjectDirectory -Path $candidateVenv
+    }
+    if (Test-Path -LiteralPath $candidateConfig) {
+        Remove-Item -LiteralPath $candidateConfig -Force -ErrorAction SilentlyContinue
     }
 }
 
-& $mineruKit models verify --tier standard --small-backend torch --vlm-engine lmdeploy
-if ($LASTEXITCODE -ne 0) {
-    throw 'Local Standard models are incomplete.'
-}
-
 Write-Host ''
-Write-Host 'Installation complete.'
+Write-Host "Installed hardware profile: $profileId ($($profile.display_name))"
+Write-Host "Models: $modelDir"
 Write-Host 'Start with: .\scripts\start.ps1'

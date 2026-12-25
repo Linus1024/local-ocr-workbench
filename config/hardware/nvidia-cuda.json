@@ -1,0 +1,17 @@
+{
+  "id": "nvidia-cuda",
+  "display_name": "NVIDIA CUDA",
+  "vendor": "nvidia",
+  "requirements": "requirements.lock.txt",
+  "torch_index_url": "https://download.pytorch.org/whl/cu128",
+  "small_backend": "torch",
+  "vlm_engine": "lmdeploy",
+  "model_repos": [
+    "MinerU-4_models_torch",
+    "MinerU2.5-Pro-2605-1.2B"
+  ],
+  "env": {
+    "MINERU_MODEL_SMALL_BACKEND": "torch",
+    "MINERU_MODEL_VLM_ENGINE": "lmdeploy"
+  }
+}

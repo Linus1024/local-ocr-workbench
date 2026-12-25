@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'hardware-profile.ps1')
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $runtimeRoot = Join-Path $root 'runtime\python'
 $venvConfig = Join-Path $root '.venv\pyvenv.cfg'
@@ -77,24 +78,70 @@ if ($LASTEXITCODE -ne 0) {
     throw "Project Python cannot start. Runtime: $python. Base interpreter: $runtimeHome"
 }
 
-$env:MINERU_HOME = $mineruHome
-$env:MINERU_CONFIG = $configPath
-$env:MINERU_MODEL_SOURCE = 'local'
-$env:MINERU_MODEL_SMALL_BACKEND = 'torch'
-$env:MINERU_MODEL_VLM_ENGINE = 'lmdeploy'
-$env:MODELSCOPE_CACHE = Join-Path $root 'data\cache\modelscope'
-$env:HF_HOME = Join-Path $root 'data\cache\huggingface'
-$env:TMPDIR = $tempDir
+$profileId = Get-ActiveProjectHardwareProfileId -Root $root
+$profile = Import-ProjectHardwareProfile -Root $root -ProfileId $profileId
+$gpus = @(Get-ActiveGpuInfo -Root $root -PythonPath $python)
+$matchingGpus = @(Assert-ProfileMatchesDetectedHardware -Profile $profile -Gpus $gpus)
+
+Set-ProjectHardwareEnvironment -Profile $profile -MineruHome $mineruHome -ConfigPath $configPath -TempDir $tempDir -Root $root
 $env:GRADIO_ANALYTICS_ENABLED = 'False'
 $env:NO_PROXY = '127.0.0.1,localhost'
 $env:no_proxy = $env:NO_PROXY
 $env:PYTHONUTF8 = '1'
 
+Write-Host "Hardware profile: $profileId ($($profile.display_name))"
+
+Write-Host 'Verifying runtime dependencies...'
+$verifyScript = Join-Path $PSScriptRoot 'verify_runtime.py'
+$runtimeJsonLines = & $python -X utf8 $verifyScript --profile $profileId
+if ($LASTEXITCODE -ne 0) {
+    $runtimeJsonLines | Out-Host
+    throw "Runtime verification failed for hardware profile '$profileId'."
+}
+$runtimeVerification = ($runtimeJsonLines -join [Environment]::NewLine) | ConvertFrom-Json
+
+$vulkanReport = $null
+$probeScript = Join-Path $PSScriptRoot 'hardware_probe.py'
+$probeArgs = @('-X', 'utf8', $probeScript, '--json')
+if ($profileId -eq 'amd-windows') {
+    $probeArgs = @('-X', 'utf8', $probeScript, '--require-vendor', 'amd', '--json')
+}
+$vulkanJsonLines = & $python @probeArgs
+$probeExit = $LASTEXITCODE
+try {
+    $vulkanReport = ($vulkanJsonLines -join [Environment]::NewLine) | ConvertFrom-Json
+}
+catch {
+    $vulkanReport = [pscustomobject]@{ vulkan_available = $false; devices = @(); error = $_.Exception.Message; ok = $false }
+}
+if ($profileId -eq 'amd-windows' -and ($probeExit -ne 0 -or -not $vulkanReport.ok)) {
+    $vulkanJsonLines | Out-Host
+    throw 'AMD hardware profile requires a Vulkan-capable AMD GPU. Update the AMD Adrenalin driver and retry.'
+}
+
 Write-Host 'Verifying local models...'
-& $mineruKit models verify --tier standard --small-backend torch --vlm-engine lmdeploy | Out-Host
+& $mineruKit models verify --tier standard --small-backend $profile.small_backend --vlm-engine $profile.vlm_engine | Out-Host
 if ($LASTEXITCODE -ne 0) {
     throw 'Local Standard models are incomplete. The startup was cancelled.'
 }
+
+$hardwareStatus = [ordered]@{
+    status = 'ready'
+    profile = $profileId
+    display_name = [string]$profile.display_name
+    vendor = [string]$profile.vendor
+    small_backend = [string]$profile.small_backend
+    vlm_engine = [string]$profile.vlm_engine
+    gpus = @($matchingGpus | ForEach-Object { $_.Name })
+    runtime = $runtimeVerification.details
+    vulkan = $vulkanReport
+    models_verified = $true
+    updated_at = (Get-Date).ToString('o')
+}
+$hardwareStatusPath = Join-Path $runDir 'hardware-status.json'
+$hardwareStatusJson = $hardwareStatus | ConvertTo-Json -Depth 8
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllText($hardwareStatusPath, $hardwareStatusJson + [Environment]::NewLine, $utf8NoBom)
 
 function Test-LocalPort {
     param([int]$Port)
@@ -328,7 +375,7 @@ if (-not $taskCenterUrl) {
     }
 }
 
-Open-BrowserTabs -Urls @("$taskCenterUrl/?v=20261023-restore", $mineruUrl)
+Open-BrowserTabs -Urls @("$taskCenterUrl/?v=20261218-amd", $mineruUrl)
 Write-Host ''
 Write-Host "Task center is ready: $taskCenterUrl"
 Write-Host "MinerU is ready: $mineruUrl"
