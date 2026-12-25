@@ -1,6 +1,8 @@
 model:
   source: local
   base_dir: '<PROJECT_ROOT>/data/mineru-home/models'
+  # nvidia-cuda: torch + lmdeploy
+  # amd-windows: onnx + llama-cpp
   small_backend: torch
   vlm:
     engine: lmdeploy

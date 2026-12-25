@@ -29,6 +29,24 @@ The Gradio application comes from MinerU 4.0.12. The patch set adds:
 installed wheels. They are intentionally pinned because they touch private
 renderer and Gradio behaviors.
 
+### Hardware profiles
+
+`config/hardware/*.json` describes the supported accelerator stacks:
+
+- `nvidia-cuda`: Torch small models plus LMDeploy VLM.
+- `amd-windows`: ONNX Runtime DirectML small models plus llama.cpp Vulkan VLM.
+
+The installer stages a candidate virtual environment, validates package imports
+and hardware providers, applies patches, and only then replaces `.venv` and
+updates `data/hardware-profile.json`. Models, tasks, and output stay outside the
+virtual environment and survive profile changes.
+
+`run/hardware-status.json` is written at startup and exposed through
+`/api/health` and `/api/hardware`. For AMD, the ONNX runtime selects
+`DmlExecutionProvider` and falls back to CPU per model session if DirectML
+initialization fails. The VLM uses the Vulkan-enabled `mineru-llama-cpp` wheel
+with `MINERU_LLAMA_GPU_LAYERS` controlling offload depth.
+
 ## Data Flow
 
 ```text

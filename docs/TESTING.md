@@ -34,6 +34,34 @@ normalization, directory indentation, and top-level formula line-break selection
 It also checks explicit newline preservation and rejects splits inside grouping
 delimiters or unbalanced orphan line breaks.
 
+Hardware-profile tests check the AMD dependency lock contains DirectML and no
+CUDA/Torch/LMDeploy packages, and mock the DirectML-to-CPU session fallback.
+
+## AMD RX 6800 verification
+
+```powershell
+.\scripts\install.ps1 -Hardware amd-windows
+.\.venv\Scripts\python.exe -X utf8 scripts\verify_runtime.py --profile amd-windows
+.\.venv\Scripts\python.exe -X utf8 scripts\hardware_probe.py --require-vendor amd --json
+```
+
+Confirm the ONNX providers are `DmlExecutionProvider, CPUExecutionProvider`,
+the Vulkan probe finds the AMD GPU, and the active profile has no Torch or
+LMDeploy distribution. Test Basic and Standard parsing on representative pages,
+then force DirectML unavailable to verify the CPU fallback path. Run one
+ten-page Standard job, record elapsed time, GPU usage, and logs, and repeat one
+offline parse with local models.
+
+To return to NVIDIA:
+
+```powershell
+.\scripts\stop.ps1
+.\scripts\install.ps1 -Hardware nvidia-cuda
+.\scripts\start.ps1
+```
+
+Models, tasks, and output must remain unchanged after the switch.
+
 ## Manual GPU verification
 
 ```powershell

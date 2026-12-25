@@ -48,3 +48,30 @@ http://127.0.0.1:7860/?restore=<gradio_run_id>
 
 Large results automatically fall back to this page if the live result payload is
 not applied within three seconds.
+
+## Hardware profile does not match the current GPU
+
+The active profile is stored in `data\hardware-profile.json`. If the GPU was
+replaced, stop the service and reinstall the matching profile:
+
+```powershell
+.\scripts\stop.ps1
+.\scripts\install.ps1 -Hardware amd-windows
+```
+
+Use `-Hardware nvidia-cuda` to switch back. The installer stages a new `.venv`
+and keeps the old environment if validation fails.
+
+## AMD DirectML or Vulkan problems
+
+- Verify the AMD Adrenalin driver exposes Vulkan:
+  `.\.venv\Scripts\python.exe scripts\hardware_probe.py --require-vendor amd --json`
+- Verify the runtime:
+  `.\.venv\Scripts\python.exe scripts\verify_runtime.py --profile amd-windows`
+- `DmlExecutionProvider` must be present for GPU small-model acceleration.
+  If a model graph fails DirectML initialization, that model falls back to
+  `CPUExecutionProvider` and logs a warning.
+- Set `MINERU_LLAMA_GPU_LAYERS=0` to test CPU-only VLM execution and isolate
+  Vulkan issues.
+- Do not expose the loopback-only services after switching hardware; security
+  behavior is unchanged.

@@ -24,23 +24,31 @@ OCR output.
 - Explicit OCR line-break preservation in original-layout text blocks
 - Directory hierarchy recovery for OCR index blocks without child bounding boxes
 - Embedded CJK formula font fallback
+- Hardware profiles for NVIDIA CUDA and AMD Windows (DirectML + Vulkan)
 
 ## Requirements
 
 - Windows 10 or 11 x64
-- NVIDIA GPU with a recent driver for the selected PyTorch/CUDA build
+- NVIDIA GPU with a recent driver, or AMD Radeon GPU with Vulkan support
 - Git for applying upstream patches
 - [uv](https://docs.astral.sh/uv/) 0.13.4 or a compatible release
 - Network access for the first dependency and model download
 - At least 15 GB free disk space
 
-The pinned environment targets:
+Supported hardware profiles:
+
+| Profile | Small models | VLM | Requirements |
+|---|---|---|---|
+| `nvidia-cuda` | PyTorch CUDA | LMDeploy | NVIDIA driver, CUDA 12.8 build |
+| `amd-windows` | ONNX Runtime DirectML | llama.cpp Vulkan | Vulkan-capable AMD driver; RX 6800 tested |
+
+The pinned runtime targets:
 
 - Python 3.12.15
 - MinerU 4.0.12
 - DocVortex 0.5.16
-- PyTorch 2.11.0+cu128
-- RTX 2060 SUPER 8 GB has been tested with Standard models
+- NVIDIA: PyTorch 2.11.0+cu128 and LMDeploy 0.17.0
+- AMD: ONNX Runtime DirectML 1.24.4 and `mineru-llama-cpp` Vulkan
 
 ## Install
 
@@ -50,13 +58,27 @@ cd local-ocr-workbench
 .\scripts\install.ps1
 ```
 
+`install.ps1` detects the active GPU by default. Use an explicit profile when
+needed:
+
+```powershell
+.\scripts\install.ps1 -Hardware nvidia-cuda
+.\scripts\install.ps1 -Hardware amd-windows
+```
+
+Only one hardware profile is active in `.venv` at a time. Switching profiles
+rebuilds `.venv` only after the candidate environment passes validation; model
+caches, task records, and OCR output are preserved. Stop MinerU before changing
+profiles.
+
 The installer:
 
 1. Installs a project-local CPython 3.12.15 runtime.
-2. Creates `.venv` and installs pinned dependencies.
+2. Selects the NVIDIA or AMD hardware profile and creates a candidate `.venv`.
 3. Applies the MinerU and DocVortex patches.
-4. Generates the local MinerU configuration.
-5. Downloads and verifies Standard models.
+4. Verifies the ONNX/DirectML or CUDA runtime and Vulkan availability.
+5. Atomically replaces `.venv`, writes the active profile and MinerU config.
+6. Downloads and verifies the profile-specific Standard models.
 
 To install dependencies only:
 
@@ -78,6 +100,11 @@ Default endpoints:
 - Task center: `http://127.0.0.1:7871`
 
 Stop both services with `停止 MinerU.cmd` or `.\scripts\stop.ps1`.
+
+The task-center header shows the active backend, for example
+`AMD · DirectML + Vulkan` or `NVIDIA · CUDA + LMDeploy`. If DirectML or a
+specific model initialization fails, ONNX execution falls back to CPU for that
+session and the status is logged.
 
 ## Repository Layout
 
