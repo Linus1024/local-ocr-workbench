@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>MinerU 任务中心</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261023-restore">
+  <link rel="stylesheet" href="/static/styles.css?v=20261218-amd">
 </head>
 <body>
   <div class="ambient ambient-one"></div>
@@ -22,6 +22,9 @@
       </a>
 
       <div class="topbar-actions">
+        <span class="hardware-badge" id="hardwareBadge" title="正在读取硬件与推理后端">
+          硬件检测中
+        </span>
         <span class="connection" id="connection">
           <span class="connection-dot"></span>
           <span id="connectionText">正在连接</span>

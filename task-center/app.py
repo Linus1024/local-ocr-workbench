@@ -41,6 +41,7 @@ SOURCE_ROOT = DATA_DIR / "sources"
 IMAGE_UPLOAD_ROOT = DATA_DIR / "image-uploads"
 LOG_PATH = APP_ROOT / "logs" / "webui.err.log"
 WEBUI_URL_FILE = APP_ROOT / "run" / "mineru.url"
+HARDWARE_STATUS_FILE = APP_ROOT / "run" / "hardware-status.json"
 
 POLL_INTERVAL_SECONDS = 2.0
 TERMINAL_STATUSES = {"completed", "partial", "failed", "canceled"}
@@ -56,6 +57,17 @@ reader_cache: dict[str, tuple[int, str]] = {}
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def read_hardware_status() -> dict[str, Any]:
+    """读取启动阶段写入的硬件配置与加速状态，不执行额外探测。"""
+    if not HARDWARE_STATUS_FILE.is_file():
+        return {"state": "unavailable", "message": "硬件状态尚未生成，请重新启动 MinerU。"}
+    try:
+        value = json.loads(HARDWARE_STATUS_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"state": "error", "message": f"硬件状态文件无法读取：{exc}"}
+    return value if isinstance(value, dict) else {"state": "error", "message": "硬件状态格式无效"}
 
 
 def connect() -> sqlite3.Connection:
@@ -1095,7 +1107,13 @@ async def health() -> dict[str, Any]:
         "last_sync_at": last_sync_at,
         "last_sync_error": last_sync_error,
         "webui_url": webui_url(),
+        "hardware": read_hardware_status(),
     }
+
+
+@app.get("/api/hardware")
+async def hardware_status() -> dict[str, Any]:
+    return read_hardware_status()
 
 
 @app.get("/api/tasks")

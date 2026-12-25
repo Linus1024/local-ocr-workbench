@@ -27,8 +27,8 @@ $edgeCandidates = @(@(
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
 
 if ($edgeCandidates.Count -gt 0) {
-    Start-Process -FilePath $edgeCandidates[0] -ArgumentList "$url/?v=20261023-restore"
+    Start-Process -FilePath $edgeCandidates[0] -ArgumentList "$url/?v=20261218-amd"
 }
 else {
-    Start-Process -FilePath "$url/?v=20261023-restore"
+    Start-Process -FilePath "$url/?v=20261218-amd"
 }

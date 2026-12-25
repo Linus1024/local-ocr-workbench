@@ -8,6 +8,7 @@ const state = {
   lastSyncAt: null,
   toastTimer: null,
   currentTaskData: null,
+  hardware: null,
   sourceLoadedFor: null,
   readerLoadedFor: null,
   imageTaskId: null,
@@ -255,9 +256,39 @@ async function loadHealth() {
     const health = await fetchJson("/api/health");
     state.webuiUrl = health.webui_url || state.webuiUrl;
     $("#newTaskLink").href = state.webuiUrl;
+    state.hardware = health.hardware || null;
+    renderHardwareBadge();
   } catch {
     // The task list shows the concrete connection state.
   }
+}
+
+function renderHardwareBadge() {
+  const badge = $("#hardwareBadge");
+  if (!badge) return;
+  const hardware = state.hardware;
+  if (!hardware || hardware.state === "unavailable" || hardware.state === "error") {
+    badge.textContent = "硬件状态未知";
+    badge.className = "hardware-badge is-warning";
+    badge.title = hardware?.message || "尚未读取到硬件状态";
+    return;
+  }
+  const gpuName = Array.isArray(hardware.gpus) && hardware.gpus.length ? hardware.gpus[0] : hardware.vendor;
+  const providers = hardware.runtime?.onnxruntime_providers || [];
+  let label = hardware.display_name || hardware.profile || "硬件配置";
+  let accelerated = true;
+  if (hardware.profile === "amd-windows") {
+    const directml = providers.includes("DmlExecutionProvider");
+    const vulkan = Boolean(hardware.vulkan?.matching_devices?.length && hardware.vulkan?.ok);
+    label = directml ? "AMD · DirectML + Vulkan" : "AMD · CPU 回退";
+    accelerated = directml && vulkan;
+  } else if (hardware.profile === "nvidia-cuda") {
+    label = "NVIDIA · CUDA + LMDeploy";
+    accelerated = hardware.runtime?.torch_cuda_available !== false;
+  }
+  badge.textContent = label;
+  badge.className = `hardware-badge ${accelerated ? "is-ready" : "is-warning"}`;
+  badge.title = `${gpuName || "GPU"} · ${hardware.small_backend || ""} / ${hardware.vlm_engine || ""}`;
 }
 
 function setView(isDetail, { resetScroll = false } = {}) {
