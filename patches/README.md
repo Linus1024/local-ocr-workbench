@@ -20,6 +20,8 @@ The patch set covers:
 - Formula safe-margin expansion, balanced reflow before scaling, and minimum-size diagnostics
 - Uniform upscaling of unusually small pages to preserve readable body text
 - OCR directory hierarchy recovery
+- ONNX Runtime DirectML provider selection with per-model CPU fallback
+- `MINERU_LLAMA_GPU_LAYERS` control for the llama.cpp Vulkan backend
 - CJK text in formula rendering
 - Large-result recovery-page fallback
 
